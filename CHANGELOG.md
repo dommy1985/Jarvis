@@ -6,6 +6,17 @@ Upgrade order when a release touches the server–runner contract: server first,
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- **Provider model resolution (`agy` `default` & floating aliases)** (`jarvis/providers/base.py`, `jarvis/providers/agy.py`, `runner/runner.py`). Added optional `Provider.list_models_cmd()`, `parse_models()`, and `resolve_model()` hooks. On `agy`:
+  - `model: default` omits `--model` across execute/plan/review/structured/probe commands (and maps quota buckets fail-open to `gemini-*`).
+  - Unambiguous floating aliases (e.g. `carbon-high`, `carbon-medium`, `claude-sonnet-high`) resolve against `agy models` to the highest numeric version available; ambiguous aliases (e.g. bare `carbon`) and retired slugs fail fast in preflight with the available models list instead of guessing.
+  - When a floating alias resolves to a new slug (e.g. across server-side upgrades even without a CLI version bump), the runner re-probes the new slug, updates the preflight cache, and the server sends an informational Telegram notice (`preflight.model_changed_head` / `preflight.model_changed_line`). Zero DB migrations; backward-compatible with older servers/runners.
+
+### Fixed
+- **`agy` probe and run JSON error reporting** (`jarvis/providers/agy.py`). `parse_probe()` now reads `data.get("error") or data.get("response")` (preventing blank `agy: ERROR:` preflight alerts when CLI JSON returns `"error"`), and `parse_output()` reports `status == "ERROR"` payloads clearly without changing normal exit-0 `SUCCESS` parsing.
+
 ## [0.2.0] - 2026-12-09
 
 Upgrade order: deploy the server first so `0018_run_cost.sql` runs automatically (creating a pre-migration snapshot first), then update the runner.

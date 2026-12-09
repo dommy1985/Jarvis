@@ -1538,6 +1538,97 @@ def test_preflight_api_handles_legacy_404(monkeypatch):
     assert api.preflight([{"executor": "x", "ok": True}]) is None
 
 
+def test_preflight_model_resolution_alias_upgrade_and_errors(tmp_path, monkeypatch):
+    class FakeModelCliProvider(_FakePreflightProvider):
+        def list_models_cmd(self):
+            return ["fakecli", "models"]
+
+        def parse_models(self, stdout):
+            return [line.split("\t")[0].strip() for line in stdout.splitlines() if "\t" in line]
+
+        def resolve_model(self, configured, available=None):
+            if configured.lower() == "default":
+                return "", None
+            if available is None:
+                return configured, None
+            if configured in available:
+                return configured, None
+            matches = [m for m in available if all(t in m.split("-") for t in configured.lower().split("-"))]
+            if len(matches) == 1:
+                return matches[0], None
+            return None, f"ambiguous or missing {configured!r}"
+
+        def build_probe_cmd(self, model, prompt="ping"):
+            return ["fakecli", "--probe", prompt, *(["--model", model] if model else [])]
+
+        def build_exec_cmd(self, executor, prompt, *, commands, skip_permissions, timeout_minutes):
+            return ["fakecli", "exec", *(["--model", executor["model"]] if executor["model"] else [])]
+
+        def build_plan_cmd(self, executor, prompt, *, timeout_minutes):
+            return ["fakecli", "plan", *(["--model", executor["model"]] if executor["model"] else [])]
+
+        def build_review_cmd(self, reviewer, prompt, *, schema, timeout_minutes):
+            return ["fakecli", "review", *(["--model", reviewer["model"]] if reviewer["model"] else [])]
+
+    monkeypatch.setitem(providers.REGISTRY, "fakecli", FakeModelCliProvider())
+    monkeypatch.setattr(runner, "_RESOLVED_MODELS", {})
+
+    available_out = ["gemini-4-carbon-high\tGemini 4 Carbon (High)"]
+    probes = []
+
+    class FakeApi:
+        def preflight(self, results):
+            pass
+
+    def fake_run(cmd, cwd, timeout, env=None):
+        if "--version" in cmd:
+            return 0, "1.0.0\n", ""
+        if cmd == ["fakecli", "models"]:
+            return 0, "\n".join(available_out), ""
+        model = cmd[cmd.index("--model") + 1] if "--model" in cmd else "<default>"
+        probes.append(model)
+        return 0, "pong", ""
+
+    cache_path = tmp_path / "cache.json"
+    execs = [
+        {"name": "agy-alias", "cli": "fakecli", "model": "carbon-high"},
+        {"name": "agy-def", "cli": "fakecli", "model": "default"},
+    ]
+    res1 = runner.preflight_executors(execs, api=FakeApi(), cache_path=cache_path, run=fake_run)
+    assert res1 == [{"executor": "agy-alias", "ok": True}, {"executor": "agy-def", "ok": True}]
+    assert probes == ["gemini-4-carbon-high", "<default>"]
+
+    # agent/plan/review commands use the resolved model without altering job dict
+    job = {"executor": {"name": "agy-alias", "cli": "fakecli", "model": "carbon-high"},
+           "project": {"setup": None, "build": None, "test": None},
+           "limits": {"agent_timeout_minutes": 10}, "plan": {"timeout_minutes": 5}}
+    assert runner.agent_command(job, "go") == ["fakecli", "exec", "--model", "gemini-4-carbon-high"]
+    assert runner.plan_command(job, "plan") == ["fakecli", "plan", "--model", "gemini-4-carbon-high"]
+    assert runner.review_command(job["executor"], "rev", 5) == ["fakecli", "review", "--model", "gemini-4-carbon-high"]
+    def_job = {**job, "executor": {"name": "agy-def", "cli": "fakecli", "model": "default"}}
+    assert runner.agent_command(def_job, "go") == ["fakecli", "exec"]
+
+    # Upgrade server-side with identical CLI version: re-probes new slug and reports change
+    probes.clear()
+    available_out = ["gemini-5-carbon-high\tGemini 5 Carbon (High)"]
+    res2 = runner.preflight_executors(execs, api=FakeApi(), cache_path=cache_path, run=fake_run)
+    assert res2 == [
+        {"executor": "agy-alias", "ok": True,
+         "resolved_model": "gemini-5-carbon-high", "previous_model": "gemini-4-carbon-high"},
+        {"executor": "agy-def", "ok": True},
+    ]
+    assert probes == ["gemini-5-carbon-high"]
+
+    # Retired model fails fast at resolution without wasting a ping probe
+    probes.clear()
+    res3 = runner.preflight_executors(
+        [{"name": "retired", "cli": "fakecli", "model": "gemini-3.8-flash-high"}],
+        api=FakeApi(), cache_path=cache_path, run=fake_run,
+    )
+    assert res3[0]["ok"] is False and "gemini-3.8-flash-high" in res3[0]["error"]
+    assert probes == []
+
+
 def test_sh_stream_idle_watchdog_kills_silent_and_keeps_chatty(tmp_path):
     import os
     import sys

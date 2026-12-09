@@ -969,6 +969,29 @@ def record_preflight(conn: sqlite3.Connection, cfg: Config, runner_id: str,
     return newly_failed
 
 
+def preflight_model_changes(cfg: Config, results: list) -> list[tuple[str, str, str]]:
+    """Coppie aggiornate in questo preflight: `[(executor, previous_model, resolved_model)]`."""
+    if not isinstance(results, list):
+        return []
+    executors = cfg.raw["executors"]
+    changes: list[tuple[str, str, str]] = []
+    for item in results:
+        if not isinstance(item, dict) or item.get("ok") is not True:
+            continue
+        name = item.get("executor")
+        if not isinstance(name, str) or name not in executors or executors[name].get("human"):
+            continue
+        prev = item.get("previous_model")
+        resolved = item.get("resolved_model")
+        if not isinstance(prev, str) or not isinstance(resolved, str):
+            continue
+        clean_prev = mask(prev).strip()[:120]
+        clean_res = mask(resolved).strip()[:120]
+        if clean_prev and clean_res and clean_prev != clean_res:
+            changes.append((name, clean_prev, clean_res))
+    return changes
+
+
 def _avoided(conn: sqlite3.Connection, cfg: Config, executor: str, runner_id: str = PRIMARY_RUNNER) -> bool:
     """True se l'esecutore va evitato in partenza: preflight fallito o provider senza /usage con rate limit attivo."""
     if preflight_failed(conn, executor, runner_id) is not None:

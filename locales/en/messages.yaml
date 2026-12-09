@@ -574,4 +574,6 @@ runs.preflight_default_error: preflight probe failed
 preflight.notice_head: '⚠️ <b>Executor unavailable</b> (preflight on {runner}):'
 preflight.notice_line: '• <code>{executor}</code>: {error}'
 preflight.notice_foot: 'Runs will use the fallback until it passes preflight again.'
+preflight.model_changed_head: '🔄 <b>Model updated</b> (preflight on {runner}):'
+preflight.model_changed_line: '• <code>{executor}</code>: <code>{prev}</code> → <code>{current}</code>'
 runs.err.bad_cost: 'invalid {field}: expected a non-negative number'

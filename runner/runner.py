@@ -693,7 +693,8 @@ def agent_command(job: dict, prompt: str) -> list[str]:
     executor, project, limits = job["executor"], job["project"], job["limits"]
     if provider := providers.get(executor["cli"]):
         cmd = provider.build_exec_cmd(
-            executor, prompt, skip_permissions=bool(executor.get("skip_permissions")),
+            {**executor, "model": resolved_model(executor["cli"], executor["model"])}, prompt,
+            skip_permissions=bool(executor.get("skip_permissions")),
             timeout_minutes=limits["agent_timeout_minutes"],
             commands=[project["setup"], project["build"], project["test"],
                       *(sub.get("test") for sub in job.get("submodules") or []),
@@ -837,7 +838,8 @@ def failed_tests(root: Path, since: float, limit: int = 10) -> list[str]:
 def review_command(reviewer: dict, prompt: str, minutes: int, max_budget_usd: float | None = None) -> list[str]:
     """Revisore in sola lettura (come, lo decide il provider)."""
     if provider := providers.get(reviewer["cli"]):
-        cmd = provider.build_review_cmd(reviewer, prompt, schema=REVIEW_SCHEMA, timeout_minutes=minutes)
+        resolved = {**reviewer, "model": resolved_model(reviewer["cli"], reviewer["model"])}
+        cmd = provider.build_review_cmd(resolved, prompt, schema=REVIEW_SCHEMA, timeout_minutes=minutes)
         if max_budget_usd is not None and "max_budget" in provider.capabilities:
             cmd += provider.budget_args(max_budget_usd)
         return cmd
@@ -1127,7 +1129,7 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
             return None
         buckets = usage() if usage else provider.usage(sh)
         quota.extend(buckets)
-        empty = provider.exhausted(who["model"], buckets)
+        empty = provider.exhausted(resolved_model(who["cli"], who["model"]), buckets)
         for b in empty:
             quota.append({**b, "kind": "exhausted"})
         return tr("runner.quota_detail", bucket=empty[0]["bucket"], reset=empty[0]["reset_at"]) if empty else None
@@ -1460,7 +1462,8 @@ def plan_command(job: dict, prompt: str) -> list[str]:
     """Agente in sola lettura che scrive il piano (come, lo decide il provider)."""
     executor, minutes = job["executor"], int(job["plan"]["timeout_minutes"])
     if provider := providers.get(executor["cli"]):
-        cmd = provider.build_plan_cmd(executor, prompt, timeout_minutes=minutes)
+        resolved = {**executor, "model": resolved_model(executor["cli"], executor["model"])}
+        cmd = provider.build_plan_cmd(resolved, prompt, timeout_minutes=minutes)
         if (budget := budget_for(job, "plan")) is not None and "max_budget" in provider.capabilities:
             cmd += provider.budget_args(budget)
         return cmd
@@ -1539,7 +1542,7 @@ def execute_plan(job: dict, api: Api, run_agent=sh_stream, usage=None) -> None:
         if provider and "quota" in provider.capabilities:
             buckets = usage() if usage else provider.usage(sh)
             quota.extend(buckets)
-            empty = provider.exhausted(job["executor"]["model"], buckets)
+            empty = provider.exhausted(resolved_model(cli, job["executor"]["model"]), buckets)
             if empty:
                 quota.extend({**b, "kind": "exhausted"} for b in empty)
                 raise StepError(step, tr("runner.err.quota", cli=cli, detail=tr(
@@ -1731,16 +1734,35 @@ def save_preflight_cache(path: Path, cache: dict) -> None:
     os.replace(tmp, path)
 
 
+_RESOLVED_LOCK = threading.Lock()
+_RESOLVED_MODELS: dict[tuple[str, str], str] = {}
+
+
+def resolved_model(cli: str, model: str) -> str:
+    """Restituisce lo slug risolto dal preflight per `(cli, model)`, oppure `model` invariato."""
+    with _RESOLVED_LOCK:
+        return _RESOLVED_MODELS.get((cli, model), model)
+
+
+def _prior_resolved_model(cache: dict, cli: str, configured: str) -> str | None:
+    for val in cache.values():
+        if isinstance(val, dict) and val.get("cli") == cli and val.get("model") == configured:
+            return str(val.get("resolved_model") or configured)
+    return None
+
+
 def preflight_executors(executors: list[dict], api: Api | None = None, cache_path: Path | None = None,
                         run=_run_probe_cmd) -> list[dict]:
-    """Verifica all'avvio (e al cambio di versione CLI) ogni esecutore con una sonda minima in una cartella vuota.
+    """Verifica all'avvio (e al cambio di versione CLI/modelli) ogni esecutore con una sonda minima in una cartella vuota.
 
+    Per provider con `list_models_cmd()`, risolve prima alias/pin (o `default`) contro gli slug disponibili.
     I successi sono salvati in cache locale per `(cli, cli --version, model)` per non consumare quota ad ogni avvio.
     """
     path = cache_path or PREFLIGHT_CACHE
     cache = load_preflight_cache(path)
     cache_dirty = False
     versions: dict[str, str] = {}
+    available_models: dict[str, list[str] | None] = {}
     session_probes: dict[tuple[str, str, str], str | None] = {}
     results: list[dict] = []
     env = agent_env()
@@ -1763,20 +1785,60 @@ def preflight_executors(executors: list[dict], api: Api | None = None, cache_pat
                 v_code, v_out, v_err = run(provider.version_cmd(), Path(tmp), VERSION_TIMEOUT_SECONDS, env)
             versions[cli] = provider.parse_version(v_out, v_err) if v_code == 0 else ""
         version = versions[cli]
-        key_tuple = (cli, version, model)
+
+        resolved = model
+        if provider.list_models_cmd() is not None:
+            if model.strip().lower() == "default":
+                resolved = ""
+            else:
+                if cli not in available_models:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        m_code, m_out, m_err = run(
+                            provider.list_models_cmd(), Path(tmp), VERSION_TIMEOUT_SECONDS, env
+                        )
+                    parsed = (provider.parse_models(m_out) or provider.parse_models(m_err)) if m_code == 0 else []
+                    available_models[cli] = parsed or None
+                resolved_opt, res_err = provider.resolve_model(model, available_models[cli])
+                if res_err or resolved_opt is None:
+                    with _RESOLVED_LOCK:
+                        _RESOLVED_MODELS.pop((cli, model), None)
+                    err_msg = res_err or tr("runner.unknown_cli", cli=cli)
+                    log.warning("preflight fallito per %s (%s %s): %s", name, cli, model, err_msg)
+                    results.append({"executor": name, "ok": False, "error": err_msg})
+                    continue
+                resolved = resolved_opt
+
+        prev_resolved = _prior_resolved_model(cache, cli, model)
+        with _RESOLVED_LOCK:
+            _RESOLVED_MODELS[(cli, model)] = resolved
+
+        key_tuple = (cli, version, resolved)
         cache_key = json.dumps([cli, version, model])
 
         if key_tuple in session_probes:
             err = session_probes[key_tuple]
-            results.append({"executor": name, "ok": err is None, **({"error": err} if err else {})})
+            item: dict = {"executor": name, "ok": err is None}
+            if err:
+                item["error"] = err
+            elif prev_resolved is not None and prev_resolved != resolved and resolved:
+                item["resolved_model"] = resolved
+                item["previous_model"] = prev_resolved
+            results.append(item)
             continue
-        if version and cache.get(cache_key, {}).get("ok") is True:
+
+        cached_entry = cache.get(cache_key)
+        if (
+            version
+            and isinstance(cached_entry, dict)
+            and cached_entry.get("ok") is True
+            and cached_entry.get("resolved_model", model) == resolved
+        ):
             results.append({"executor": name, "ok": True})
             continue
 
         with tempfile.TemporaryDirectory() as tmp:
             p_code, p_out, p_err = run(
-                provider.build_probe_cmd(model, PREFLIGHT_PROMPT),
+                provider.build_probe_cmd(resolved, PREFLIGHT_PROMPT),
                 Path(tmp),
                 PREFLIGHT_TIMEOUT_SECONDS,
                 env,
@@ -1788,9 +1850,16 @@ def preflight_executors(executors: list[dict], api: Api | None = None, cache_pat
                 for old_k in [k for k, v in cache.items()
                               if isinstance(v, dict) and v.get("cli") == cli and v.get("model") == model and k != cache_key]:
                     del cache[old_k]
-                cache[cache_key] = {"cli": cli, "version": version, "model": model, "ok": True}
+                cache[cache_key] = {
+                    "cli": cli, "version": version, "model": model, "resolved_model": resolved, "ok": True,
+                }
                 cache_dirty = True
-            results.append({"executor": name, "ok": True})
+            item = {"executor": name, "ok": True}
+            if prev_resolved is not None and prev_resolved != resolved and resolved:
+                log.info("preflight modello aggiornato per %s (%s): %s -> %s", name, model, prev_resolved, resolved)
+                item["resolved_model"] = resolved
+                item["previous_model"] = prev_resolved
+            results.append(item)
         else:
             log.warning("preflight fallito per %s (%s %s): %s", name, cli, model, err)
             results.append({"executor": name, "ok": False, "error": err})

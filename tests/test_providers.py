@@ -496,3 +496,96 @@ def test_claude_error_max_budget_usd_is_not_rate_limited():
 
     review, r_err, r_limited = claude.parse_review(1, payload)
     assert review is None and r_limited is False and "budget" in r_err.lower()
+
+
+def test_agy_default_omits_model_flag_and_maps_quota():
+    for cmd in (
+        agy.build_exec_cmd({"model": "default"}, "hi", commands=[], skip_permissions=True, timeout_minutes=10),
+        agy.build_exec_cmd({"model": ""}, "hi", commands=[], skip_permissions=False, timeout_minutes=10),
+        agy.build_plan_cmd({"model": "DEFAULT"}, "plan it", timeout_minutes=5),
+        agy.build_review_cmd({"model": "default"}, "rev", schema={"type": "object"}, timeout_minutes=5),
+        agy.build_structured_cmd("default", "sys", "msg", {"type": "object"}),
+        agy.build_probe_cmd("default", "ping"),
+        agy.build_probe_cmd("", "ping"),
+    ):
+        assert "--model" not in cmd
+
+    buckets = [
+        {"bucket": "gemini-5h", "remaining_fraction": 0.0, "reset_at": "2026-10-20T20:00:00Z"},
+        {"bucket": "3p-5h", "remaining_fraction": 0.5, "reset_at": "2026-10-20T21:00:00Z"},
+    ]
+    assert [b["bucket"] for b in agy.exhausted("default", buckets)] == ["gemini-5h"]
+    assert [b["bucket"] for b in agy.exhausted("", buckets)] == ["gemini-5h"]
+
+
+def test_agy_parse_models_fixture_and_noise():
+    from pathlib import Path
+    raw = (Path(__file__).resolve().parent / "fixtures" / "providers" / "agy" / "models_output.txt").read_text()
+    noisy = "\x1b[36mloading\x1b[0m\r⠋ Fetching available models...\r" + raw + "\n\nheader line\n"
+    expected = [
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-low",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-high",
+        "gemini-4-carbon-low",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-argon",
+        "claude-opus-5-5-low",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-low",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-high",
+    ]
+    assert agy.parse_models(raw) == expected
+    assert agy.parse_models(noisy) == expected
+    assert agy.list_models_cmd() == ["agy", "models"]
+
+
+def test_agy_resolve_model_cases():
+    from pathlib import Path
+    raw = (Path(__file__).resolve().parent / "fixtures" / "providers" / "agy" / "models_output.txt").read_text()
+    avail = agy.parse_models(raw)
+
+    assert agy.resolve_model("default", avail) == ("", None)
+    assert agy.resolve_model("DEFAULT", avail) == ("", None)
+    assert agy.resolve_model("gemini-4-carbon-high", avail) == ("gemini-4-carbon-high", None)
+    assert agy.resolve_model("carbon-high", None) == ("carbon-high", None)
+    assert agy.resolve_model("carbon-high", avail) == ("gemini-4-carbon-high", None)
+    assert agy.resolve_model("carbon-medium", avail) == ("gemini-4-carbon-medium", None)
+    assert agy.resolve_model("claude-sonnet-high", avail) == ("claude-sonnet-5-5-high", None)
+
+    upgraded, err = agy.resolve_model("carbon-high", [*avail, "gemini-5-carbon-high"])
+    assert err is None and upgraded == "gemini-5-carbon-high"
+
+    res_amb, err_amb = agy.resolve_model("carbon", avail)
+    assert res_amb is None and "ambiguous" in err_amb and "gemini-4-carbon-high" in err_amb
+
+    res_ret, err_ret = agy.resolve_model("gemini-3.8-flash-high", avail)
+    assert res_ret is None and "not found" in err_ret and "gemini-4-carbon-high" in err_ret
+
+
+def test_agy_parse_probe_and_parse_output_error_and_success_regression():
+    from pathlib import Path
+    ok_payload = (Path(__file__).resolve().parent / "fixtures" / "providers" / "agy" / "json_output.json").read_text()
+    assert agy.parse_probe(0, ok_payload, "") is None
+    assert agy.parse_output(0, ok_payload) == ("PONG", None, False)
+
+    err_payload = json.dumps({
+        "conversation_id": "",
+        "status": "ERROR",
+        "response": "",
+        "error": 'invalid model selection (--model "gemini-3.8-flash-high"): not recognized\nAvailable models:\n  ...',
+    })
+    probe_err = agy.parse_probe(1, err_payload, "")
+    assert probe_err and "invalid model selection" in probe_err
+
+    summary, out_err, limited = agy.parse_output(1, err_payload)
+    assert summary == "" and limited is False and "invalid model selection" in out_err

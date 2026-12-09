@@ -64,6 +64,18 @@ class Provider(ABC):
         """Prima riga non vuota di `cli --version` (evita rumore tipo avvisi di aggiornamento)."""
         return next((line.strip() for line in (stdout or stderr).splitlines() if line.strip()), "")
 
+    def list_models_cmd(self) -> list[str] | None:
+        """Comando opzionale per elencare gli slug modello supportati dalla CLI, o None."""
+        return None
+
+    def parse_models(self, stdout: str) -> list[str]:
+        """Output di `list_models_cmd()` -> lista ordinata di slug modello."""
+        return []
+
+    def resolve_model(self, configured: str, available: Sequence[str] | None = None) -> tuple[str | None, str | None]:
+        """Risolve il modello configurato contro `available` -> (slug_o_vuoto, errore)."""
+        return configured, None
+
     def build_probe_cmd(self, model: str, prompt: str = "ping") -> list[str]:
         """Comando minimo per verificare che login e modello rispondano senza strumenti né progetto."""
         return self.build_structured_cmd(model, "", prompt, {"type": "object"})
