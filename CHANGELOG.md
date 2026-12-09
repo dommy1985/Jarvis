@@ -6,6 +6,11 @@ Upgrade order when a release touches the server–runner contract: server first,
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-09
+
+### Added
+- **Optional pluggable classifier for PR feedback** (#38, #39). Added `jarvis/classifier/` with a stdlib-only TypeSafe AI Jev backend (`typesafe_jev`, `TYPESAFE_API_KEY`). Off by default and opt-in per project (`classifier: true` plus `classifier:` config). Supports `shadow` (default, log-only) and `filter` modes to suppress non-actionable PR comments while preserving CI failures, caching decisions in `runs.feedback`, capping calls per tick fail-open, and surfacing an advisory `prompt_injection_signal` warning for trusted/bot comments. Server-only with zero DB migrations.
+
 ## [0.1.10] - 2026-11-26
 
 ### Fixed
