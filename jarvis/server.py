@@ -71,9 +71,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": t("api.bad_date")})
             with self.app.lock:
                 result = planner.briefing(self.app.conn, date)
+                weekly = (outcomes.executor_stats(self.app.conn, days=7, as_of=date, tz=self.app.cfg.tz, by_model=False)
+                          if result else [])
             if result is None:
                 return self._send(404, {"error": t("api.no_briefing", date=date)})
-            return self._send(200, {**result, "text": briefing.render(result)})
+            return self._send(200, {**result, "text": briefing.render(result, weekly_stats=weekly)})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -197,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"error": str(e), "message": self.app.message(_planner_failed(e)),
                                         "is_briefing": False})
             return self._send(502, {"error": str(e)})
-        text = briefing.render(result, self.app.notes())
+        text = self.app.render_briefing(result)
         self._send(200, {**result, "message": self.app.message(text), "is_briefing": True})
 
     def _sent(self, payload: dict):
@@ -455,10 +457,10 @@ class Handler(BaseHTTPRequestHandler):
             except planner.PlannerError as e:
                 return self._send(200, {"message": self.app.message(_planner_failed(e), message_id),
                                         "is_briefing": False})
-            return self._send(200, {"message": self.app.message(briefing.render(current, self.app.notes())),
+            return self._send(200, {"message": self.app.message(self.app.render_briefing(current)),
                                     "is_briefing": True, "date": self.app.today()})
         else:
-            text = briefing.render(current, self.app.notes())
+            text = self.app.render_briefing(current)
         self._send(200, {"message": self.app.message(text, message_id), "is_briefing": False})
 
     def _regenerate(self, message_id: int, text: str, commands: list):
@@ -476,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
         except planner.PlannerError as e:
             return self._send(200, {"message": self.app.message(_planner_failed(e), message_id),
                                     "is_briefing": False})
-        return self._send(200, {"message": self.app.message(briefing.render(result, self.app.notes())),
+        return self._send(200, {"message": self.app.message(self.app.render_briefing(result)),
                                 "is_briefing": True, "date": date})
 
     def _briefing_reply(self, message_id: int, text: str, commands: list | None, error: str | None):
@@ -510,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             head = t("server.applied_confirmed", done=", ".join(done))
         else:
             head = t("server.applied_unconfirmed", done=", ".join(done))
-        ack = head + "\n\n" + briefing.render(updated)
+        ack = head + "\n\n" + self.app.render_briefing(updated, notes=False)
         self._send(200, {"message": self.app.message(ack, message_id), "is_briefing": False})
 
     def _github_command(self, message_id: int, text: str):
@@ -816,6 +818,11 @@ class App:
             result = planner.briefing(self.conn, date)
         log.info("plan %s: %d voci", date, len(result["items"]))
         return result
+
+    def render_briefing(self, result: dict, *, notes: bool = True) -> str:
+        with self.lock:
+            weekly = outcomes.executor_stats(self.conn, days=7, as_of=result["date"], tz=self.cfg.tz, by_model=False)
+        return briefing.render(result, self.notes() if notes else (), weekly_stats=weekly)
 
     def message(self, text: str, reply_to: int | None = None) -> dict:
         tg = self.telegram or {}

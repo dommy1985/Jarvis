@@ -240,3 +240,51 @@ def test_planner_quota_hint():
     from jarvis import checks
     hint = checks.planner_hint("claude -p success: You've hit your session limit · resets 12:30pm (Europe/Rome)")
     assert "Quota di Claude esaurita" in hint and "<code>briefing</code>" in hint
+
+
+def test_render_weekly_summary_line_omitted_and_present():
+    from jarvis import i18n
+
+    base = {
+        "date": "2026-10-12", "status": "sent", "available_hours": 3.0, "summary": "Piano",
+        "items": [],
+    }
+    assert "📊" not in briefing.render(base)
+    assert "📊" not in briefing.render(base, weekly_stats=[])
+
+    stats = [
+        {"executor": "claude-sonnet", "runs": 3, "merged_as_is": 2, "merged_with_changes": 1,
+         "discarded": 0, "failed": 0},
+        {"executor": "antigravity", "runs": 1, "merged_as_is": 0, "merged_with_changes": 0,
+         "discarded": 0, "failed": 1},
+    ]
+    with i18n.using("it"):
+        it_text = briefing.render(base, weekly_stats=stats)
+        assert "📊 7gg: <b>claude-sonnet</b> 3 run (2 così, 1 con modifiche) · <b>antigravity</b> 1 run (1 falliti)" in it_text
+    with i18n.using("en"):
+        en_text = briefing.render(base, weekly_stats=stats)
+        assert "📊 7d: <b>claude-sonnet</b> 3 runs (2 as is, 1 with changes) · <b>antigravity</b> 1 run (1 failed)" in en_text
+
+
+def test_server_briefing_includes_weekly_line_when_runs_exist(server):
+    from datetime import datetime, timezone
+    app, url = server
+
+    empty_plan = post(f"{url}/plan", {})
+    assert "📊" not in empty_plan["message"]["text"]
+
+    task_id = app.conn.execute("SELECT id FROM tasks LIMIT 1").fetchone()[0]
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    app.conn.execute(
+        """INSERT INTO runs (task_id, executor, model, status, pr_url, pr_outcome, queued_at, kind)
+           VALUES (?, 'claude-sonnet', 'sonnet', 'done', 'https://github.com/alex-dev/novainfo/pull/1', 'approved_as_is', ?, 'agent')""",
+        (task_id, now_iso),
+    )
+    with_runs = post(f"{url}/plan", {"force": True})
+    assert "📊 7gg: <b>claude-sonnet</b> 1 run (1 così)" in with_runs["message"]["text"]
+
+    req = urllib.request.Request(f"{url}/briefing", headers={"Authorization": "Bearer secret"})
+    with urllib.request.urlopen(req) as resp:
+        fetched = json.load(resp)
+    assert "📊 7gg: <b>claude-sonnet</b> 1 run (1 così)" in fetched["text"]
+    assert "weekly_stats" not in fetched

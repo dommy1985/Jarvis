@@ -116,6 +116,14 @@ briefing.human: io
 briefing.skipped_detail: '    saltata'
 briefing.after: " · ⛓ dopo {positions}"
 briefing.total: Totale {total} su {available}. 📌 regola di progetto, ✏️ tua modifica.
+briefing.weekly: '📊 7gg: {items}'
+briefing.weekly_item: '<b>{executor}</b> {runs}{details}'
+briefing.weekly_runs_one: '{count} run'
+briefing.weekly_runs_many: '{count} run'
+briefing.weekly_as_is: '{count} così'
+briefing.weekly_changed: '{count} con modifiche'
+briefing.weekly_discarded: '{count} scartate'
+briefing.weekly_failed: '{count} falliti'
 briefing.too_long: … briefing troppo lungo, voci successive omesse.
 briefing.all_skipped: tutte le voci saltate
 briefing.item_skipped: '{position} saltata'

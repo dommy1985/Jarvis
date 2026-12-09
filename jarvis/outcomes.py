@@ -15,7 +15,9 @@ import json
 import logging
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date as Date
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from jarvis.briefing import short_ref
 from jarvis.classifier import classify_pr_comment
@@ -313,24 +315,107 @@ def _propose_repair(conn: sqlite3.Connection, run: sqlite3.Row, feedback: dict) 
     return t("outcomes.propose_repair", run_id=run["id"], ref=ref, feedback=feedback_line(feedback))
 
 
+DEFAULT_STATS_LIMIT = 20
+
+
+def _cutoff(days: int, as_of: str | None = None, tz: ZoneInfo | None = None) -> str:
+    if as_of is None:
+        return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    # `as_of` is an owner-local date (e.g. Europe/Rome); `runs.queued_at` is UTC ISO.
+    local_midnight = datetime.combine(
+        Date.fromisoformat(as_of[:10]) - timedelta(days=days),
+        time.min,
+        tzinfo=tz or timezone.utc,
+    )
+    return local_midnight.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _json_array_nonempty(col: str, path: str) -> str:
+    return (
+        f"({col} IS NOT NULL AND json_valid({col}) AND json_type({col}) = 'object' "
+        f"AND json_type({col}, '{path}') = 'array' AND json_array_length({col}, '{path}') > 0)"
+    )
+
+
+def _stats_rows(
+    conn: sqlite3.Connection,
+    days: int,
+    *,
+    as_of: str | None = None,
+    tz: ZoneInfo | None = None,
+    by_model: bool = True,
+    limit: int | None = None,
+) -> list[sqlite3.Row]:
+    group_cols = "r.executor, r.model" if by_model else "r.executor"
+    select_model = "r.model," if by_model else ""
+    order_cols = "runs DESC, r.executor, r.model" if by_model else "runs DESC, r.executor"
+    limit_sql = " LIMIT ?" if limit is not None else ""
+    params: list = [_cutoff(days, as_of, tz)]
+    if limit is not None:
+        params.append(limit)
+    review_has_issues = _json_array_nonempty("r.review", "$.issues")
+    feedback_has_comments = _json_array_nonempty("r.feedback", "$.comments")
+    feedback_has_ci = _json_array_nonempty("r.feedback", "$.ci")
+    return conn.execute(
+        f"""SELECT r.executor,
+                   {select_model}
+                   COUNT(*) AS runs,
+                   SUM(r.pr_url IS NOT NULL) AS prs,
+                   SUM(r.pr_outcome = 'approved_as_is') AS as_is,
+                   SUM(r.pr_outcome = 'approved_with_changes') AS changed,
+                   SUM(r.pr_outcome = 'discarded') AS discarded,
+                   SUM(r.status = 'failed') AS failed,
+                   SUM(r.rate_limit_hits > 0) AS quota,
+                   SUM(r.review_rounds > 0) AS fixed,
+                   SUM(r.review_rounds > 0 OR {review_has_issues}) AS review_issues,
+                   SUM(
+                       {feedback_has_comments}
+                       OR {feedback_has_ci}
+                       OR EXISTS (
+                           SELECT 1 FROM runs rep WHERE rep.parent_run_id = r.id AND rep.kind = 'repair'
+                       )
+                   ) AS pr_feedback,
+                   AVG(CASE WHEN r.pr_url IS NOT NULL THEN r.duration_seconds END) AS avg_seconds
+            FROM runs r
+            WHERE r.kind = 'agent' AND r.queued_at >= ? AND r.status != 'cancelled'
+            GROUP BY {group_cols}
+            ORDER BY {order_cols}{limit_sql}""",
+        params,
+    ).fetchall()
+
+
+def executor_stats(
+    conn: sqlite3.Connection,
+    days: int = 30,
+    *,
+    as_of: str | None = None,
+    tz: ZoneInfo | None = None,
+    by_model: bool = True,
+    limit: int | None = DEFAULT_STATS_LIMIT,
+) -> list[dict]:
+    """Statistiche compatte per esecutore (e modello se `by_model=True`) sugli ultimi `days` giorni."""
+    rows = _stats_rows(conn, days, as_of=as_of, tz=tz, by_model=by_model, limit=limit)
+    result = []
+    for r in rows:
+        item = {
+            "executor": r["executor"],
+            **({"model": r["model"]} if by_model else {}),
+            "runs": r["runs"],
+            "prs": r["prs"] or 0,
+            "merged_as_is": r["as_is"] or 0,
+            "merged_with_changes": r["changed"] or 0,
+            "discarded": r["discarded"] or 0,
+            "failed": r["failed"] or 0,
+            "review_issues": r["review_issues"] or 0,
+            "pr_feedback": r["pr_feedback"] or 0,
+        }
+        result.append(item)
+    return result
+
+
 def stats_text(conn: sqlite3.Connection, days: int = 30) -> str:
     """Riepilogo per esecutore degli ultimi `days` giorni (run agente, non i riallineamenti)."""
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
-    rows = conn.execute(
-        """SELECT executor,
-                  COUNT(*) AS runs,
-                  SUM(pr_url IS NOT NULL) AS prs,
-                  SUM(pr_outcome = 'approved_as_is') AS as_is,
-                  SUM(pr_outcome = 'approved_with_changes') AS changed,
-                  SUM(pr_outcome = 'discarded') AS discarded,
-                  SUM(status = 'failed') AS failed,
-                  SUM(rate_limit_hits > 0) AS quota,
-                  SUM(review_rounds > 0) AS fixed,
-                  AVG(CASE WHEN pr_url IS NOT NULL THEN duration_seconds END) AS avg_seconds
-           FROM runs WHERE kind = 'agent' AND queued_at >= ? AND status != 'cancelled'
-           GROUP BY executor ORDER BY runs DESC""",
-        (since,),
-    ).fetchall()
+    rows = _stats_rows(conn, days, by_model=False)
     if not rows:
         return t("outcomes.stats_none", days=days)
     lines = [t("outcomes.stats_title", days=days)]

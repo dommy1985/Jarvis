@@ -116,6 +116,14 @@ briefing.human: me
 briefing.skipped_detail: '    skipped'
 briefing.after: " · ⛓ after {positions}"
 briefing.total: Total {total} of {available}. 📌 project rule, ✏️ your change.
+briefing.weekly: '📊 7d: {items}'
+briefing.weekly_item: '<b>{executor}</b> {runs}{details}'
+briefing.weekly_runs_one: '{count} run'
+briefing.weekly_runs_many: '{count} runs'
+briefing.weekly_as_is: '{count} as is'
+briefing.weekly_changed: '{count} with changes'
+briefing.weekly_discarded: '{count} discarded'
+briefing.weekly_failed: '{count} failed'
 briefing.too_long: … briefing too long, later items omitted.
 briefing.all_skipped: all items skipped
 briefing.item_skipped: '{position} skipped'

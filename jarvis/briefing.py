@@ -380,7 +380,26 @@ def _hours(value) -> str:
     return t("briefing.hours", value=value) if value is not None else "?"
 
 
-def render(b: dict, notes: list[str] = ()) -> str:
+def _weekly_line(stats: list[dict] | None) -> str | None:
+    if not stats:
+        return None
+    outcome_keys = (
+        ("merged_as_is", "briefing.weekly_as_is"),
+        ("merged_with_changes", "briefing.weekly_changed"),
+        ("discarded", "briefing.weekly_discarded"),
+        ("failed", "briefing.weekly_failed"),
+    )
+    parts = []
+    for s in stats:
+        runs_str = t("briefing.weekly_runs_one" if s["runs"] == 1 else "briefing.weekly_runs_many", count=s["runs"])
+        details = [t(key, count=s[field]) for field, key in outcome_keys if s.get(field)]
+        suffix = f" ({', '.join(details)})" if details else ""
+        parts.append(t("briefing.weekly_item", executor=html.escape(s["executor"], quote=False),
+                       runs=runs_str, details=suffix))
+    return t("briefing.weekly", items=" · ".join(parts))
+
+
+def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = None) -> str:
     """Testo HTML del briefing (parse_mode HTML). `notes`: avvisi in HTML, mostrati sotto il titolo."""
     d = Date.fromisoformat(b["date"])
     lines = [
@@ -412,6 +431,8 @@ def render(b: dict, notes: list[str] = ()) -> str:
             rationale = i["rationale"] if len(i["rationale"]) <= MAX_RATIONALE else i["rationale"][:MAX_RATIONALE] + "…"
             lines.append(f"    <i>{html.escape(rationale, quote=False)}</i>")
     lines += ["", t("briefing.total", total=_hours(total), available=_hours(b["available_hours"]))]
+    if weekly := _weekly_line(weekly_stats if weekly_stats is not None else b.get("weekly_stats")):
+        lines.append(weekly)
     if b["status"] != "confirmed":
         lines.append(help_text())
     text = "\n".join(lines)
