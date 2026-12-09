@@ -162,3 +162,50 @@ def test_depends_on_cycles_are_dropped(conn, cfg):
     rows = conn.execute("SELECT depends_on FROM briefing_items ORDER BY position").fetchall()
     assert [r["depends_on"] for r in rows] == [None, json.dumps([lib])]  # solo verso voci precedenti
     assert "depends_on" in planner.schema(cfg)["properties"]["items"]["items"]["properties"]
+
+
+def test_planner_message_track_record_omitted_when_empty_and_included_when_seeded(conn, cfg):
+    nova = task_id(conn, "alex-dev/novainfo#31")
+    empty_fake = FakeClaude({"summary": "s", "items": [item(nova)]})
+    planner.plan(conn, cfg, "2026-10-11", runner=empty_fake)
+    empty_ctx = json.loads(empty_fake.calls[0]["message"].split("\n\n<tasks>")[0])
+    assert "track_record" not in empty_ctx
+
+    # Seed recent and stale runs
+    conn.execute(
+        """INSERT INTO runs (task_id, executor, model, status, pr_url, pr_outcome, review_rounds, queued_at, kind)
+           VALUES (?, 'claude-sonnet', 'sonnet', 'done', 'https://github.com/alex-dev/novainfo/pull/1', 'approved_as_is', 0, '2026-10-08T10:00:00+00:00', 'agent'),
+                  (?, 'antigravity', 'gemini-3.8-flash-high', 'failed', NULL, NULL, 0, '2026-10-09T10:00:00+00:00', 'agent'),
+                  (?, 'claude-haiku', 'haiku', 'done', 'https://github.com/alex-dev/novainfo/pull/2', 'discarded', 0, '2026-08-01T10:00:00+00:00', 'agent')""",
+        (nova, nova, nova),
+    )
+    seeded_fake = FakeClaude({"summary": "s", "items": [item(nova)]})
+    planner.plan(conn, cfg, "2026-10-11", force=True, runner=seeded_fake)
+    ctx = json.loads(seeded_fake.calls[0]["message"].split("\n\n<tasks>")[0])
+    assert ctx["track_record"] == [
+        {
+            "executor": "antigravity",
+            "model": "gemini-3.8-flash-high",
+            "runs": 1,
+            "prs": 0,
+            "merged_as_is": 0,
+            "merged_with_changes": 0,
+            "discarded": 0,
+            "failed": 1,
+            "review_issues": 0,
+            "pr_feedback": 0,
+        },
+        {
+            "executor": "claude-sonnet",
+            "model": "sonnet",
+            "runs": 1,
+            "prs": 1,
+            "merged_as_is": 1,
+            "merged_with_changes": 0,
+            "discarded": 0,
+            "failed": 0,
+            "review_issues": 0,
+            "pr_feedback": 0,
+        },
+    ]
+    assert "track_record" in seeded_fake.calls[0]["system"]

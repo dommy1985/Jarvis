@@ -9,12 +9,13 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Callable
 
-from jarvis import i18n, providers
+from jarvis import i18n, outcomes, providers
 from jarvis.config import Config
 from jarvis.i18n import t
 
 MAX_DESCRIPTION = 1500
 MAX_RESERVES = 5  # riserve tenute per sostituire le voci saltate
+TRACK_RECORD_DAYS = 30
 
 # (system prompt, messaggio, schema JSON, modello, timeout) -> output strutturato
 ClaudeRunner = Callable[[str, str, dict, str, int], dict]
@@ -107,7 +108,13 @@ def candidates(conn: sqlite3.Connection, cfg: Config, today: str, focus: list[st
     return tasks
 
 
-def _message(cfg: Config, hours: float, tasks: list[dict], focus: list[str] | None = None) -> str:
+def _message(
+    cfg: Config,
+    hours: float,
+    tasks: list[dict],
+    focus: list[str] | None = None,
+    track_record: list[dict] | None = None,
+) -> str:
     executors = {
         name: (t("planner.by_hand", owner=cfg.owner_name) if e.get("human") else f"{e['cli']} · {e['model']}")
         for name, e in cfg.raw["executors"].items()
@@ -115,6 +122,8 @@ def _message(cfg: Config, hours: float, tasks: list[dict], focus: list[str] | No
     context = {"available_hours": hours, "executors": executors, "routing": cfg.raw["routing"]}
     if focus:
         context["focus_projects"] = sorted(cfg.focus_projects(focus))
+    if track_record:
+        context["track_record"] = track_record
     return (
         json.dumps(context, ensure_ascii=False, indent=1)
         + "\n\n<tasks>\n" + json.dumps(tasks, ensure_ascii=False, indent=1) + "\n</tasks>"
@@ -149,9 +158,10 @@ def plan(
     executor = cfg.raw["executors"][cfg.planner["executor"]]
     output, error = None, None
     if tasks:
+        track_record = outcomes.executor_stats(conn, days=TRACK_RECORD_DAYS, as_of=date, tz=cfg.tz)
         try:
             output = runner(
-                cfg.fill(i18n.prompt("planner")), _message(cfg, hours, tasks, focus), schema(cfg),
+                cfg.fill(i18n.prompt("planner")), _message(cfg, hours, tasks, focus, track_record), schema(cfg),
                 executor["model"], cfg.planner["timeout_seconds"],
             )
         except PlannerError as e:

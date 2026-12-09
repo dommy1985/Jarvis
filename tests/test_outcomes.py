@@ -100,6 +100,134 @@ def test_outcomes_with_changes_and_discarded(server):  # noqa: F811
     assert app.conn.execute("SELECT pr_outcome FROM runs WHERE id = 1").fetchone()[0] == "discarded"
 
 
+def test_stats_text_golden_and_executor_stats(tmp_path):
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    from jarvis import db
+
+    conn = db.connect(tmp_path / "stats.db")
+    assert outcomes.executor_stats(conn) == []
+    assert outcomes.stats_text(conn, days=30) == "📊 Nessun run negli ultimi 30 giorni."
+
+    conn.execute(
+        """INSERT INTO tasks (source, external_id, project, title, url, source_status, eligible, is_open, content_hash, first_seen_at, updated_at)
+           VALUES ('github', 'acme/my-app#1', 'my-app', 'T1', 'u1', 'OPEN', 1, 1, 'h1', '2026-10-01T08:00:00+00:00', '2026-10-01T08:00:00+00:00')"""
+    )
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # Seed recent run for stats_text golden assertion
+    conn.execute(
+        """INSERT INTO runs (task_id, executor, model, status, pr_url, pr_outcome, review_rounds, rate_limit_hits, duration_seconds, queued_at, kind)
+           VALUES (1, 'claude-sonnet', 'sonnet', 'done', 'https://github.com/acme/my-app/pull/1', 'approved_as_is', 1, 1, 120, ?, 'agent')""",
+        (now_iso,),
+    )
+    assert outcomes.stats_text(conn, days=30) == (
+        "📊 <b>Esiti ultimi 30 giorni</b>\n"
+        "<b>claude-sonnet</b>: 1 run · 1 PR (1 così, 0 con modifiche, 0 scartate) · 0 falliti · 1 quota · 1 corretti dopo review · 2 min medi\n"
+        "PR ancora aperte: 0"
+    )
+
+    # Seed historical runs around a fixed local Europe/Rome date 2026-10-11 (UTC+2 in October)
+    conn.execute("DELETE FROM runs")
+    # 7-day cutoff in Europe/Rome for 2026-10-11 is 2026-10-04 00:00+02:00 == 2026-10-03T22:00:00+00:00
+    rows = [
+        # Inside 7d window (Rome midnight boundary) -> as_is + review JSON issues + feedback comments
+        ("claude-sonnet", "sonnet", "done", "https://github.com/acme/my-app/pull/10", "approved_as_is", 0,
+         '{"reviewer":"antigravity","issues":[{"severity":"minor"}]}',
+         '{"comments":[{"id":1,"author":"bob","at":"2026-10-04T01:00:00Z","text":"nit"}],"ci":[]}',
+         "2026-10-03T22:00:00+00:00", "agent", None),
+        # Inside 7d -> approved_with_changes + review_rounds=1 + child repair run (feedback cleared after repair)
+        ("claude-sonnet", "sonnet", "done", "https://github.com/acme/my-app/pull/11", "approved_with_changes", 1,
+         '{"reviewer":"antigravity","rounds":1,"issues":[{"severity":"major"}]}',
+         '{"comments":[],"ci":[]}',
+         "2026-10-09T10:00:00+00:00", "agent", None),
+        # Inside 7d -> discarded
+        ("antigravity", "gemini-3.8-flash-high", "done", "https://github.com/acme/my-app/pull/12", "discarded", 0,
+         '{"reviewer":"claude-sonnet","issues":[]}', None,
+         "2026-10-08T09:00:00+00:00", "agent", None),
+        # Inside 7d -> failed (no PR)
+        ("antigravity", "gemini-3.8-flash-high", "failed", None, None, 0,
+         None, None,
+         "2026-10-08T10:00:00+00:00", "agent", None),
+        # Inside 7d -> different model on same executor + pr_open + CI feedback
+        ("antigravity", "gemini-2.5-pro", "pr_open", "https://github.com/acme/my-app/pull/13", None, 0,
+         None, '{"comments":[],"ci":[{"name":"build"}]}',
+         "2026-10-10T09:00:00+00:00", "agent", None),
+        # Cancelled and non-agent runs must be ignored
+        ("claude-sonnet", "sonnet", "cancelled", None, None, 0, None, None, "2026-10-10T09:00:00+00:00", "agent", None),
+        ("claude-sonnet", "sonnet", "done", None, None, 0, None, None, "2026-10-10T09:00:00+00:00", "plan", None),
+        # Just 1 second BEFORE 7d local midnight boundary -> excluded from 7d, included in 30d
+        ("claude-haiku", "haiku", "done", "https://github.com/acme/my-app/pull/14", "approved_as_is", 0,
+         None, None,
+         "2026-10-03T21:59:59+00:00", "agent", None),
+    ]
+    inserted_ids = []
+    for r in rows:
+        cur = conn.execute(
+            """INSERT INTO runs (task_id, executor, model, status, pr_url, pr_outcome, review_rounds, review, feedback, queued_at, kind, parent_run_id)
+               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            r,
+        )
+        inserted_ids.append(cur.lastrowid)
+    # Repair child for the second inserted run
+    conn.execute(
+        """INSERT INTO runs (task_id, executor, model, status, queued_at, kind, parent_run_id)
+           VALUES (1, 'claude-sonnet', 'sonnet', 'done', '2026-10-09T11:00:00+00:00', 'repair', ?)""",
+        (inserted_ids[1],),
+    )
+
+    rome = ZoneInfo("Europe/Rome")
+    weekly = outcomes.executor_stats(conn, days=7, as_of="2026-10-11", tz=rome, by_model=True)
+    assert weekly == [
+        {
+            "executor": "antigravity",
+            "model": "gemini-3.8-flash-high",
+            "runs": 2,
+            "prs": 1,
+            "merged_as_is": 0,
+            "merged_with_changes": 0,
+            "discarded": 1,
+            "failed": 1,
+            "review_issues": 0,
+            "pr_feedback": 0,
+        },
+        {
+            "executor": "claude-sonnet",
+            "model": "sonnet",
+            "runs": 2,
+            "prs": 2,
+            "merged_as_is": 1,
+            "merged_with_changes": 1,
+            "discarded": 0,
+            "failed": 0,
+            "review_issues": 2,
+            "pr_feedback": 2,
+        },
+        {
+            "executor": "antigravity",
+            "model": "gemini-2.5-pro",
+            "runs": 1,
+            "prs": 1,
+            "merged_as_is": 0,
+            "merged_with_changes": 0,
+            "discarded": 0,
+            "failed": 0,
+            "review_issues": 0,
+            "pr_feedback": 1,
+        },
+    ]
+
+    # Aggregated by executor (used for weekly briefing line) and limit=1
+    agg = outcomes.executor_stats(conn, days=7, as_of="2026-10-11", tz=rome, by_model=False)
+    assert [a["executor"] for a in agg] == ["antigravity", "claude-sonnet"]
+    assert agg[0]["runs"] == 3 and agg[0]["prs"] == 2 and agg[0]["discarded"] == 1 and agg[0]["failed"] == 1
+    assert len(outcomes.executor_stats(conn, days=7, as_of="2026-10-11", tz=rome, limit=1)) == 1
+
+    # 30-day window includes the haiku run outside the 7-day boundary
+    monthly = outcomes.executor_stats(conn, days=30, as_of="2026-10-11", tz=rome)
+    assert any(m["executor"] == "claude-haiku" and m["merged_as_is"] == 1 for m in monthly)
+
+
 class StubClassifier(Classifier):
     name = "stub"
 

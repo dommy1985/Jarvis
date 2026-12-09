@@ -6,7 +6,7 @@ Jarvis proposes, you decide. No irreversible action happens without your approva
 
 **Server (`jarvis/`)** runs in Docker, next to n8n. A stdlib HTTP server over SQLite, no public port. It owns:
 
-- the **planner**: one model call per morning that turns your open tasks into a briefing (what to do, with which executor, how long it needs of your attention). It sees only open, *eligible* tasks and returns JSON that is validated against a schema;
+- the **planner**: one model call per morning that turns your open tasks into a briefing (what to do, with which executor, how long it needs of your attention). It sees only open, *eligible* tasks, plus a compact `track_record` summary of recent per-executor/model run and PR outcomes when available (as historical data, not rules), and returns JSON that is validated against a schema;
 - the **briefing and command handling**: your Telegram replies (`ok`, `2 haiku`, `hours 4`, `go 3`, `approve 5`, ...) are parsed deterministically, with no model involved;
 - the **GitHub commands**: free-text requests ("open an issue on my-app: new logo", "close issue on my-app: 12") are translated by a model into validated actions (create issue, add to project, set status, assign, close issue), previewed, and executed only after you confirm; new issues are assigned to the owner by default, and unassigned issues are automatically assigned when queued with "vai";
 - the **queue and dispatcher** (deterministic): runs, fallback between executors, notifications, outcomes of the PRs opened by runs.
@@ -26,7 +26,7 @@ Jarvis proposes, you decide. No irreversible action happens without your approva
 ## Flow
 
 1. n8n ingests tasks; the server normalizes them into SQLite.
-2. The planner writes the briefing; it is posted in the Telegram topic.
+2. The planner writes the briefing (informed by recent per-executor track record when non-empty); it is posted in the Telegram topic with a compact 7-day outcome summary line when recent runs exist.
 3. You confirm or change it. You can ask for a focused briefing once (`briefing on my-app`). When you skip an item (`3 skip`) the planner's first reserve (a runner-up that did not fit the hours) takes its place, to be confirmed, and the skipped task is not proposed again for `planner.skip_snooze_days` days; after `planner.skip_ask_after` skips Jarvis suggests `3 never`, which drops it from planning until you add it by hand.
 4. `go N` queues approved items. You can pass instructions or clarifications with `go N note: <instructions>`. For delicate tasks `go N plan` first runs a read-only planning run; any open questions are highlighted on Telegram so you can reply with `revise {id} <reply>`, then you approve, revise or discard the plan. If an agent stops without changes because it needs clarification, Jarvis sends a dedicated notification proposing `go {pos} note: <clarification>`.
 5. The runner executes; `log` and `follow` show the agent's actions as it works.
