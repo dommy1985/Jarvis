@@ -40,7 +40,7 @@ Priority: your override on Telegram > project rule (`override`) > the planner's 
 
 ## Data
 
-SQLite (`db/schema.sql` plus numbered migrations): tasks, briefings and items, runs, run log, quota events, GitHub commands, PR outcomes. Back it up by copying with SQLite's backup API (`scripts/backup-jarvis-db.sh` in the original deployment); the WAL files must not be copied by hand.
+SQLite (`db/schema.sql` plus numbered migrations): tasks, briefings and items, runs, run log, quota events, GitHub commands, PR outcomes. Before applying pending migrations on a disk database, `jarvis.db.migrate()` creates a `VACUUM INTO` snapshot in `<db_dir>/snapshots/pre-<migration>.db` (keeping the last 5). Back it up by copying with SQLite's backup API (`scripts/backup-jarvis-db.sh` in the original deployment); the WAL files must not be copied by hand.
 
 ## Guardrails
 
