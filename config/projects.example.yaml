@@ -74,8 +74,20 @@ plan:
 outcomes:
   check_minutes: 10
 
-# Optional per project: base_branch, plan_first, paused, redact_description, setup, build, test, copy_files,
-# submodules, agent_notes, override (task type -> executor), parallel_safe (false: never alongside other runs).
+# Optional external decision classifier (opt-in, requires TYPESAFE_API_KEY in .env AND `classifier: true` per project).
+# Off by default; fails open on network/API errors.
+# classifier:
+#   provider: typesafe_jev
+#   model: jev-1.14.0
+#   timeout_seconds: 2.0
+#   max_calls_per_tick: 5
+#   pr_feedback:
+#     mode: shadow            # off | shadow (log only) | filter (drop non-actionable noise)
+#     ignore_below: 0.25
+#     suspicious_above: 0.80
+
+# Optional per project: base_branch, plan_first, paused, redact_description, classifier (true/false), setup, build,
+# test, copy_files, submodules, agent_notes, override (task type -> executor), parallel_safe (false: never alongside other runs).
 projects:
   my-app:
     path: ~/code/my-app

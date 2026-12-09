@@ -18,6 +18,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from jarvis.briefing import short_ref
+from jarvis.classifier import classify_pr_comment
 from jarvis.github import GitHub, GitHubError
 from jarvis import i18n
 from jarvis.i18n import t
@@ -36,6 +37,7 @@ def jarvis_comments() -> tuple[str, ...]:
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 CI_FAILED = ("failure", "timed_out", "action_required")
 MAX_COMMENTS = 20
+MAX_CACHED_DECISIONS = 200
 
 
 def _now() -> str:
@@ -117,6 +119,8 @@ def feedback_line(feedback: dict | None) -> str:
     if feedback.get("ci"):
         names = sorted({c["name"] for c in feedback["ci"]})
         parts.append(t("outcomes.ci_red", names=html.escape(", ".join(names), quote=False)))
+    if parts and (nf := len(feedback.get("filtered_comments") or [])):
+        parts.append(t("outcomes.comments_filtered", count=nf))
     return ", ".join(parts)
 
 
@@ -124,9 +128,96 @@ def changed_by_others(gh: GitHub, url: str) -> bool:
     return any(RUNNER_MARK not in c["commit"]["message"] for c in gh.pull_commits(*_pr(url)))
 
 
-def refresh(conn: sqlite3.Connection, gh: GitHub) -> list[str]:
+def _prune_decisions(raw: dict, since: str) -> dict:
+    kept = {
+        cid: entry for cid, entry in raw.items()
+        if isinstance(entry, dict) and not (entry.get("at") and entry["at"] <= since)
+    }
+    if len(kept) <= MAX_CACHED_DECISIONS:
+        return kept
+    ordered = sorted(kept.items(), key=lambda kv: kv[1].get("at") or "")
+    return dict(ordered[-MAX_CACHED_DECISIONS:])
+
+
+def _apply_classifier(
+    run: sqlite3.Row, feedback: dict, previous: dict, since: str, classifier, cfg, budget: list[int]
+) -> list[str]:
+    """Applica il classificatore opzionale ai commenti PR, gestendo cache, budget, avvisi e modalita' shadow/filter."""
+    all_comments = feedback["comments"]
+    all_until = max([c["at"] for c in all_comments], default=None) or previous.get("until")
+    decisions = _prune_decisions(dict(previous.get("classifier_decisions") or {}), since)
+    clf_cfg = getattr(cfg, "classifier", None) if cfg is not None else None
+    active = (
+        classifier is not None
+        and clf_cfg is not None
+        and cfg.project_classifier_enabled(run["project"])
+        and clf_cfg["pr_feedback"]["mode"] in ("shadow", "filter")
+    )
+    warnings: list[str] = []
+    if active:
+        pf_cfg = clf_cfg["pr_feedback"]
+        mode = pf_cfg["mode"]
+        ignore_below = float(pf_cfg["ignore_below"])
+        suspicious_above = float(pf_cfg["suspicious_above"])
+        kept, filtered = [], []
+        for c in all_comments:
+            cid = str(c["id"])
+            dec = decisions.get(cid)
+            if dec is None:
+                if budget[0] <= 0:
+                    kept.append(c)
+                    continue
+                budget[0] -= 1
+                scores = classify_pr_comment(classifier, c)
+                if scores is None:
+                    kept.append(c)
+                    continue
+                dec = {
+                    "actionable": scores["actionable"],
+                    "suspicious": scores["prompt_injection_signal"],
+                    "at": c["at"],
+                    "warned": False,
+                }
+                decisions[cid] = dec
+                log.info(
+                    "classifier %s run=%s comment=%s author=%s actionable=%.2f suspicious=%.2f",
+                    mode, run["id"], cid, c["author"], dec["actionable"], dec["suspicious"],
+                )
+            is_suspicious = dec["suspicious"] >= suspicious_above
+            if is_suspicious:
+                if mode == "filter" and not dec.get("warned"):
+                    dec["warned"] = True
+                    ref = f'<a href="{html.escape(run["task_url"], quote=True)}">{html.escape(short_ref(run["external_id"]))}</a>'
+                    warnings.append(t(
+                        "outcomes.comment_suspicious",
+                        run_id=run["id"],
+                        ref=ref,
+                        author=html.escape(c["author"], quote=False),
+                        url=html.escape(c["pr"], quote=True),
+                    ))
+                elif mode == "shadow" and not dec.get("shadow_logged"):
+                    dec["shadow_logged"] = True
+                    log.warning("classifier shadow suspicious run=%s comment=%s author=%s", run["id"], cid, c["author"])
+            if mode == "filter" and (is_suspicious or dec["actionable"] < ignore_below):
+                reason = "suspicious" if is_suspicious else "non_actionable"
+                filtered.append({"id": c["id"], "author": c["author"], "at": c["at"], "reason": reason})
+            else:
+                kept.append(c)
+        feedback["comments"] = kept
+        if filtered:
+            feedback["filtered_comments"] = filtered
+    if all_until:
+        feedback["until"] = all_until
+    if decisions:
+        feedback["classifier_decisions"] = decisions
+    return warnings
+
+
+def refresh(conn: sqlite3.Connection, gh: GitHub, classifier=None, cfg=None) -> list[str]:
     """Aggiorna gli esiti e mette in coda i riallineamenti. Restituisce i messaggi per Telegram."""
     messages = []
+    clf_cfg = getattr(cfg, "classifier", None) if cfg is not None else None
+    budget = [clf_cfg["max_calls_per_tick"]] if (classifier is not None and clf_cfg is not None) else [0]
     for run in conn.execute(
         """SELECT r.*, t.external_id, t.url AS task_url FROM runs r JOIN tasks t ON t.id = r.task_id
            WHERE r.status = 'pr_open' AND r.kind = 'agent' AND r.pr_url IS NOT NULL ORDER BY r.id"""
@@ -184,8 +275,12 @@ def refresh(conn: sqlite3.Connection, gh: GitHub) -> list[str]:
         except GitHubError as e:
             log.warning("feedback delle PR del run %s non letto: %s", run["id"], e)
             feedback = None
-        if feedback is not None and (text := _propose_repair(conn, run, feedback)):
-            messages.append(text)
+        if feedback is not None:
+            previous = json.loads(run["feedback"] or "{}")
+            since = run["feedback_since"] or run["finished_at"] or run["queued_at"]
+            messages.extend(_apply_classifier(run, feedback, previous, since, classifier, cfg, budget))
+            if text := _propose_repair(conn, run, feedback):
+                messages.append(text)
     return messages
 
 
@@ -209,7 +304,7 @@ def _propose_repair(conn: sqlite3.Connection, run: sqlite3.Row, feedback: dict) 
     """Salva il feedback sul run e, se è nuovo e non vuoto, propone "ripara N"."""
     previous = json.loads(run["feedback"] or "{}")
     feedback["sig"] = _signature(feedback)
-    feedback["until"] = max([c["at"] for c in feedback["comments"]], default=None) or previous.get("until")
+    feedback["until"] = feedback.get("until") or max([c["at"] for c in feedback["comments"]], default=None) or previous.get("until")
     conn.execute("UPDATE runs SET feedback = ? WHERE id = ?",
                  (json.dumps(feedback, ensure_ascii=False), run["id"]))
     if not (feedback["comments"] or feedback["ci"]) or feedback["sig"] == previous.get("sig"):

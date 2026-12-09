@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from jarvis import i18n, providers
+from jarvis import classifier, i18n, providers
 from jarvis.i18n import t
 
 
@@ -21,6 +21,17 @@ RUNNER_DEFAULTS = {
 
 DEFAULT_OWNER_NAME = "Owner"
 DEFAULT_INGEST_HOURS = (7, 20)  # primo e ultimo giro del cron di ingest (ora locale): "0 7-20 * * *"
+
+CLASSIFIER_DEFAULTS = {
+    "model": "jev-1.14.0",
+    "timeout_seconds": 2.0,
+    "max_calls_per_tick": 5,
+    "pr_feedback": {
+        "mode": "shadow",
+        "ignore_below": 0.25,
+        "suspicious_above": 0.80,
+    },
+}
 
 
 class ConfigError(ValueError):
@@ -112,6 +123,17 @@ class Config:
     @property
     def outcomes(self) -> dict:
         return {"check_minutes": 10, **(self.raw.get("outcomes") or {})}
+
+    @property
+    def classifier(self) -> dict | None:
+        raw = self.raw.get("classifier")
+        if not raw:
+            return None
+        pr_fb = {**CLASSIFIER_DEFAULTS["pr_feedback"], **(raw.get("pr_feedback") or {})}
+        return {**CLASSIFIER_DEFAULTS, **raw, "pr_feedback": pr_fb}
+
+    def project_classifier_enabled(self, project: str | None) -> bool:
+        return bool(self.projects.get(project, {}).get("classifier")) if project else False
 
     def focus_projects(self, names: list[str] | None) -> set[str] | None:
         """Progetti su cui si concentra un briefing, con i submodule dei progetti scelti (my-app include
@@ -235,9 +257,13 @@ def load(path: str | Path) -> Config:
     failover = (raw.get("runner") or {}).get("failover_after_minutes")
     if failover is not None and (not isinstance(failover, (int, float)) or isinstance(failover, bool) or failover <= 0):
         raise ConfigError(t("config.err.failover"))
+    if raw.get("classifier") is not None:
+        _validate_classifier(raw["classifier"])
     for name, p in raw["projects"].items():
         if p.get("target", "mac") not in ("mac", "vps", "auto"):
             raise ConfigError(t("config.err.target", name=name, target=p["target"]))
+        if "classifier" in p and not isinstance(p["classifier"], bool):
+            raise ConfigError(t("config.err.project_classifier", name=name))
         for field in ("path", "sources"):
             if field not in p:
                 raise ConfigError(t("config.err.project_field", name=name, field=field))
@@ -247,3 +273,33 @@ def load(path: str | Path) -> Config:
     cfg = Config(raw)
     i18n.set_locale(cfg.locale)  # il locale vale per tutto il processo
     return cfg
+
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _validate_classifier(raw: object) -> None:
+    if not isinstance(raw, dict):
+        raise ConfigError(t("config.err.classifier_provider", provider=raw, available=", ".join(sorted(classifier.REGISTRY))))
+    provider = raw.get("provider")
+    if classifier.get(provider) is None:
+        raise ConfigError(t("config.err.classifier_provider", provider=provider,
+                            available=", ".join(sorted(classifier.REGISTRY))))
+    timeout = raw.get("timeout_seconds")
+    if timeout is not None and (not _is_number(timeout) or timeout <= 0):
+        raise ConfigError(t("config.err.classifier_timeout"))
+    cap = raw.get("max_calls_per_tick")
+    if cap is not None and (type(cap) is not int or cap <= 0):
+        raise ConfigError(t("config.err.classifier_cap"))
+    pr_fb = raw.get("pr_feedback")
+    if pr_fb is not None:
+        if not isinstance(pr_fb, dict):
+            raise ConfigError(t("config.err.classifier_mode", mode=pr_fb))
+        mode = pr_fb.get("mode")
+        if mode is not None and mode not in ("off", "shadow", "filter"):
+            raise ConfigError(t("config.err.classifier_mode", mode=mode))
+        for field in ("ignore_below", "suspicious_above"):
+            val = pr_fb.get(field)
+            if val is not None and (not _is_number(val) or not 0.0 <= float(val) <= 1.0):
+                raise ConfigError(t("config.err.classifier_threshold", field=field))

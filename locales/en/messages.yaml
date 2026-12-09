@@ -188,6 +188,8 @@ outcomes.bad_pr_url: 'invalid PR URL: {url}'
 outcomes.comments_one: '{count} review comment ({authors})'
 outcomes.comments_many: '{count} review comments ({authors})'
 outcomes.ci_red: red CI ({names})
+outcomes.comments_filtered: '{count} ignored by classifier'
+outcomes.comment_suspicious: '⚠️ Run #{run_id} {ref}: a comment by {author} on <a href="{url}">the PR</a> looks suspicious (heuristic signal). Review it on GitHub before repairing.'
 outcomes.submodule_merged: '🔁 Submodule PR merged ({pr}): realigning the submodule in the app PR of {ref} (run #{run_id}).'
 outcomes.pr_merged_ask_close: '🎉 PR merged ({pr}) for {ref}! The issue is still open: do you want to close it? (write <code>close {repo}#{number}</code>)'
 outcomes.propose_repair: |-
@@ -522,6 +524,12 @@ config.err.reserved_executor: '{name} is reserved for "go N {name}": it cannot b
 config.err.failover: 'runner.failover_after_minutes must be a number greater than 0'
 config.err.target: 'projects.{name}: invalid target ''{target}'' (mac, vps or auto)'
 config.err.override: 'projects.{name}.override.{task_type}: unknown executor {executor}'
+config.err.classifier_provider: 'classifier.provider «{provider}» is unknown (supported: {available})'
+config.err.classifier_timeout: 'classifier.timeout_seconds must be a positive number'
+config.err.classifier_cap: 'classifier.max_calls_per_tick must be a positive integer'
+config.err.classifier_mode: 'classifier.pr_feedback.mode must be off, shadow or filter, not «{mode}»'
+config.err.classifier_threshold: 'classifier.pr_feedback.{field} must be a number between 0 and 1'
+config.err.project_classifier: 'projects.{name}: classifier must be true or false'
 ingest.err.tasks_list: tasks must be a list
 ingest.err.missing_fields: 'tasks[{index}]: missing fields {missing}'
 ingest.err.unknown_source: 'tasks[{index}]: unknown source {source}'

@@ -21,6 +21,8 @@ Jarvis proposes, you decide. No irreversible action happens without your approva
 
 **Providers (`jarvis/providers/`)** hide the differences between CLIs. A provider builds the command lines (execute, read-only plan, review, structured answer) and parses the output, including quota and login errors. The registry maps the `cli:` field of an executor to a provider. Server and runner share this code, so the runner's checkout must contain `jarvis/`.
 
+**Classifier (`jarvis/classifier/`)** is an optional, server-only, pluggable decision layer (currently supporting `typesafe_jev`, a paid per-token HTTP API authenticated via `TYPESAFE_API_KEY` over stdlib HTTP). It is off by default and requires explicit opt-in both in `classifier:` config and per project (`classifier: true`): when enabled, masked PR comment text (`redact.mask()`) leaves the server to `https://api.typesafe.ai`. On PR outcomes it starts in `shadow` mode (logging scores without altering Telegram notifications or repair behavior) and can be switched to `filter` mode to drop non-actionable comments (surfacing a footnote when other items remain); any error, timeout, or per-tick cap overflow fails open. Classifier calls run alongside GitHub polling under the server DB lock, so `timeout_seconds` (default 2s) and `max_calls_per_tick` (default 5) are kept tight. Its `prompt_injection_signal` evaluates only comments from `TRUSTED` authors and bots (untrusted authors are already excluded by `outcomes.py`) and acts strictly as an advisory heuristic warning, not a fail-closed security boundary.
+
 ## Flow
 
 1. n8n ingests tasks; the server normalizes them into SQLite.
