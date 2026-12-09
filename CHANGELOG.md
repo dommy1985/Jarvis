@@ -6,12 +6,23 @@ Upgrade order when a release touches the server–runner contract: server first,
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+Upgrade order: deploy the server first so `0018_run_cost.sql` runs automatically (creating a pre-migration snapshot first), then update the runner.
+
 ### Added
-- **Cost tracking and budget caps per run kind** (#18). Added `cost` and `max_budget` provider capabilities (`claude` parses `total_cost_usd`/tokens and enforces `--max-budget-usd`; subscription CLIs without them are skipped), `runs` cost/token columns (`0018_run_cost.sql`), optional `budget:` config (`max_budget_usd` per kind `execute`/`plan`/`review`/`realign`, plus `daily_cap_usd` + `cheaper_executor` planner step-down), and yesterday's spend line in the briefing when `> 0`.
-- **Remember permission denials across attempts** (#21). The runner extracts denied tool calls (`permission_denials` from Claude `stream-json` `result`, `denied_actions` from `agy`) at the end of execution/repair runs and sends them via `permission_denials` on `/runner/update`. The server masks and stores them at the tail of `run_log` (no DB migration) and passes them via `denied_tools` on `/runner/claim` for `go N`, `repair`, and `fallback` (excluding read-only `plan` and `review` runs, and resetting after an approved merged PR), adding a localized note to the prompt so the agent does not retry the refused commands.
+- **Hang watchdog for streaming agents** (#16, #46). Tracks stdout/stderr output activity for providers with `streams_output` (`claude`, `agy`); if an agent produces no output for `runner.agent_idle_minutes` (default `20`, `0` disables), the runner terminates the process group and fails the run with step, idle duration, and the `go N` resume hint.
+- **Startup & hourly model preflight** (#17, #44). Probes configured executors in an empty temp directory at runner startup and hourly when idle, caching passing probes in `~/.jarvis/preflight-cache.json` keyed by `(cli, version, model)`. Failing executors are reported to `/runner/preflight` (2h TTL, per-runner), avoided via fallback, and trigger a single masked Telegram notice.
+- **Cost tracking and budget caps per run kind** (#18, #45). Added `cost` and `max_budget` provider capabilities (`claude` parses `total_cost_usd`/tokens and enforces `--max-budget-usd`; subscription CLIs without them are skipped), `runs` cost/token columns (`0018_run_cost.sql`), optional `budget:` config (`max_budget_usd` per kind `execute`/`plan`/`review`/`realign`, plus `daily_cap_usd` + `cheaper_executor` planner step-down), and yesterday's spend line in the briefing when `> 0`.
+- **Pre-migration SQLite snapshots** (#19, #40). Before applying pending migrations on a disk database, `jarvis.db.migrate()` creates an atomic `VACUUM INTO` snapshot in `<db_dir>/snapshots/pre-<migration>.db` (retaining the last 5).
+- **Remember permission denials across attempts** (#21, #42). The runner extracts denied tool calls (`permission_denials` from Claude `stream-json` `result`, `denied_actions` from `agy`) at the end of execution/repair runs and sends them via `permission_denials` on `/runner/update`. The server masks and stores them at the tail of `run_log` (no DB migration) and passes them via `denied_tools` on `/runner/claim` for `go N`, `repair`, and `fallback` (excluding read-only `plan` and `review` runs, and resetting after an approved merged PR), adding a localized note to the prompt so the agent does not retry the refused commands.
+- **Planner outcome track record & weekly briefing summary** (#22, #43). Feeds recent per-executor/model run and PR outcome counts (`track_record`) to the morning planner prompt as data (omitted when empty) and adds a compact 7-day outcome summary line to the Telegram briefing.
 
 ### Security
-- **Reject hidden Unicode in previews** (#20). GitHub command interpretation/validation/preview (`jarvis/commands.py`) and plan previews/approval/revision (`jarvis/runs.py`) now detect and refuse payloads containing bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) or Unicode tag characters (`U+E0000`–`U+E007F`), including subdivision flag emoji that rely on tag characters. Plan notifications replace tainted previews with a localized refusal notice and block `approve`.
+- **Reject hidden Unicode in previews** (#20, #41). GitHub command interpretation/validation/preview (`jarvis/commands.py`) and plan previews/approval/revision (`jarvis/runs.py`) now detect and refuse payloads containing bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) or Unicode tag characters (`U+E0000`–`U+E007F`), including subdivision flag emoji that rely on tag characters. Plan notifications replace tainted previews with a localized refusal notice and block `approve`.
+
+### Migrations
+- `0018_run_cost.sql` (adds `cost_usd`, `input_tokens`, `output_tokens` to `runs`).
 
 ## [0.1.11] - 2026-12-09
 
