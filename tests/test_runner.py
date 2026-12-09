@@ -37,6 +37,7 @@ def repo(tmp_path):
 def hooks(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "HOOKS", tmp_path / "hooks")
     monkeypatch.setattr(runner, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(runner, "PREFLIGHT_CACHE", tmp_path / "preflight-cache.json")
 
 
 class Api:
@@ -1403,3 +1404,135 @@ def test_permission_denials_propagate_to_fix_round_and_not_from_plan_or_review(r
     })))
     assert plan_api.updates[-1]["status"] == "done"
     assert "permission_denials" not in plan_api.updates[-1]
+
+
+class _FakePreflightProvider(providers.Provider):
+    name = "fakecli"
+    binary = "fakecli"
+    capabilities = frozenset({"execute"})
+
+    def __init__(self, fail_models=(), ready_error=None):
+        self.fail_models = set(fail_models)
+        self.ready_error = ready_error
+
+    def check_ready(self):
+        return self.ready_error
+
+    def build_exec_cmd(self, executor, prompt, *, commands, skip_permissions, timeout_minutes):
+        return ["fakecli", "-p", prompt, "--model", executor["model"]]
+
+    def build_plan_cmd(self, executor, prompt, *, timeout_minutes):
+        return ["fakecli", "-p", prompt]
+
+    def build_review_cmd(self, reviewer, prompt, *, schema, timeout_minutes):
+        return ["fakecli", "-p", prompt]
+
+    def build_structured_cmd(self, model, system, message, schema):
+        return ["fakecli", "-p", message, "--model", model]
+
+    def parse_structured(self, returncode, stdout, stderr):
+        return {}
+
+    def parse_output(self, code, output):
+        return output, None, False
+
+    def parse_review(self, code, output):
+        return {}, None, False
+
+    def allowed_commands(self, commands, submodule_paths):
+        return []
+
+    def build_probe_cmd(self, model, prompt="ping"):
+        return ["fakecli", "--probe", prompt, "--model", model]
+
+    def parse_probe(self, code, stdout, stderr):
+        return None if code == 0 else (stderr or stdout).strip()
+
+
+def test_preflight_probes_empty_dir_and_caches_by_cli_version_model(tmp_path, monkeypatch):
+    fake = _FakePreflightProvider()
+    monkeypatch.setitem(providers.REGISTRY, "fakecli", fake)
+    version = ["1.0.0"]
+    probes = []
+    sent = []
+
+    class FakeApi:
+        def preflight(self, results):
+            sent.append(results)
+
+    def fake_run(cmd, cwd, timeout, env=None):
+        assert list(Path(cwd).iterdir()) == []  # cartella temporanea vuota
+        assert not [k for k in (env or {}) if k.startswith("JARVIS_")]
+        if "--version" in cmd:
+            return 0, f"fakecli {version[0]}\n", ""
+        model = cmd[cmd.index("--model") + 1]
+        probes.append((version[0], model, cmd[cmd.index("--probe") + 1]))
+        return 0, "pong", ""
+
+    execs = [
+        {"name": "fake-a", "cli": "fakecli", "model": "m1"},
+        {"name": "fake-a-dup", "cli": "fakecli", "model": "m1"},
+        {"name": "fake-b", "cli": "fakecli", "model": "m2"},
+    ]
+    res1 = runner.preflight_executors(execs, api=FakeApi(), cache_path=tmp_path / "cache.json", run=fake_run)
+    assert res1 == [{"executor": "fake-a", "ok": True}, {"executor": "fake-a-dup", "ok": True},
+                    {"executor": "fake-b", "ok": True}]
+    assert probes == [("1.0.0", "m1", "ping"), ("1.0.0", "m2", "ping")]
+    assert len(sent) == 1
+
+    # Cache hit: stessa versione CLI -> nessuna sonda
+    probes.clear()
+    res2 = runner.preflight_executors(execs, api=FakeApi(), cache_path=tmp_path / "cache.json", run=fake_run)
+    assert res2 == res1 and probes == []
+
+    # Cambio versione CLI -> nuova sonda per ogni (cli, version, model)
+    version[0] = "1.1.0"
+    res3 = runner.preflight_executors(execs, api=FakeApi(), cache_path=tmp_path / "cache.json", run=fake_run)
+    assert res3 == res1 and probes == [("1.1.0", "m1", "ping"), ("1.1.0", "m2", "ping")]
+
+
+def test_preflight_failing_probe_is_not_cached_and_recovers(tmp_path, monkeypatch):
+    fake = _FakePreflightProvider()
+    monkeypatch.setitem(providers.REGISTRY, "fakecli", fake)
+    failing = {"bad"}
+    probes = []
+    sent = []
+
+    class FakeApi:
+        def preflight(self, results):
+            sent.append(results)
+
+    def fake_run(cmd, cwd, timeout, env=None):
+        if "--version" in cmd:
+            return 0, "1.0.0\n", ""
+        model = cmd[cmd.index("--model") + 1]
+        probes.append(model)
+        if model in failing:
+            return 1, "", "model retired"
+        return 0, "pong", ""
+
+    execs = [{"name": "ok-ex", "cli": "fakecli", "model": "good"},
+             {"name": "bad-ex", "cli": "fakecli", "model": "bad"}]
+    res1 = runner.preflight_executors(execs, api=FakeApi(), cache_path=tmp_path / "cache.json", run=fake_run)
+    assert res1 == [{"executor": "ok-ex", "ok": True}, {"executor": "bad-ex", "ok": False, "error": "model retired"}]
+    assert probes == ["good", "bad"]
+
+    # Al riavvio successivo: good è in cache (nessuna sonda), bad riprova e se risolto recupera
+    probes.clear()
+    failing.clear()
+    res2 = runner.preflight_executors(execs, api=FakeApi(), cache_path=tmp_path / "cache.json", run=fake_run)
+    assert res2 == [{"executor": "ok-ex", "ok": True}, {"executor": "bad-ex", "ok": True}]
+    assert probes == ["bad"]
+
+
+def test_preflight_api_handles_legacy_404(monkeypatch):
+    import urllib.error
+    api = runner.Api("http://127.0.0.1:9", "t")
+
+    def raise_404(*a, **kw):
+        raise urllib.error.HTTPError("http://127.0.0.1:9", 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(api, "_get", raise_404)
+    monkeypatch.setattr(api, "_post", raise_404)
+    assert api.executors() == []
+    assert api.preflight([{"executor": "x", "ok": True}]) is None

@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -70,6 +71,11 @@ REVIEW_SCHEMA = {
 ENV_FILE = Path("~/.config/jarvis/runner.env").expanduser()
 JARVIS_HOME = Path(os.environ.get("JARVIS_HOME") or "~/.jarvis").expanduser()  # stato locale del runner
 PENDING = JARVIS_HOME / "pending-updates.jsonl"  # esiti finali non ancora consegnati
+PREFLIGHT_CACHE = JARVIS_HOME / "preflight-cache.json"  # cache locale sonde: (cli, version, model) -> ok
+PREFLIGHT_PROMPT = "ping"
+PREFLIGHT_TIMEOUT_SECONDS = 75  # 15s sopra --print-timeout 60s di agy per non troncare il suo errore
+VERSION_TIMEOUT_SECONDS = 15
+PREFLIGHT_INTERVAL_SECONDS = 3600  # ricontrolla le versioni CLI ogni ora (cache hit: nessuna sonda)
 TRANSIENT = re.compile(r"timed? ?out|timeout|connection reset|UNAVAILABLE|\b50[234]\b|overloaded", re.IGNORECASE)
 LOCAL_PORT = 8090
 POLL_SECONDS = 60
@@ -235,12 +241,43 @@ class Api:
         self.max_parallel = 1  # dall'ultima risposta al claim; un server vecchio non lo manda: un run alla volta
         self._pending_lock = threading.Lock()  # PENDING: append dai worker, flush dal loop principale
 
+    def _get(self, path: str) -> dict:
+        req = urllib.request.Request(self.url + path, headers={"Authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+
     def _post(self, path: str, body: dict) -> dict:
         req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(),
                                      headers={"Authorization": f"Bearer {self.token}",
                                               "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
+
+    def executors(self) -> list[dict]:
+        """Elenco degli esecutori configurati sul server (vuoto se server precedente 404)."""
+        try:
+            data = self._get("/runner/executors")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return []
+            raise
+        ex = data.get("executors")
+        return ex if isinstance(ex, list) else []
+
+    def preflight(self, results: list[dict]) -> dict | None:
+        """Invia al server l'esito del preflight degli esecutori (None se server vecchio o errore di rete)."""
+        body: dict = {"results": results}
+        if self.runner_id:
+            body["runner_id"] = self.runner_id
+        try:
+            return self._post("/runner/preflight", body)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            log.warning("preflight rifiutato dal server: HTTP %s", e.code)
+        except (urllib.error.URLError, OSError) as e:
+            log.warning("preflight non inviato al server: %s", e)
+        return None
 
     def healthy(self) -> bool:
         try:
@@ -1550,6 +1587,115 @@ class Pool:
         return [run_id for run_id, thread in threads if thread.is_alive()]
 
 
+def _run_probe_cmd(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+        return proc.returncode, proc.stdout, proc.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout after {timeout}s"
+    except OSError as e:
+        return 127, "", str(e)
+
+
+def load_preflight_cache(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_preflight_cache(path: Path, cache: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with tmp.open("w") as f:
+        json.dump(cache, f, indent=2, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def preflight_executors(executors: list[dict], api: Api | None = None, cache_path: Path | None = None,
+                        run=_run_probe_cmd) -> list[dict]:
+    """Verifica all'avvio (e al cambio di versione CLI) ogni esecutore con una sonda minima in una cartella vuota.
+
+    I successi sono salvati in cache locale per `(cli, cli --version, model)` per non consumare quota ad ogni avvio.
+    """
+    path = cache_path or PREFLIGHT_CACHE
+    cache = load_preflight_cache(path)
+    cache_dirty = False
+    versions: dict[str, str] = {}
+    session_probes: dict[tuple[str, str, str], str | None] = {}
+    results: list[dict] = []
+    env = agent_env()
+
+    for ex in executors:
+        name = ex.get("name")
+        cli = ex.get("cli")
+        model = ex.get("model")
+        if not name or not cli or not model:
+            continue
+        provider = providers.get(cli)
+        if provider is None:
+            results.append({"executor": name, "ok": False, "error": tr("runner.unknown_cli", cli=cli)})
+            continue
+        if reason := provider.check_ready():
+            results.append({"executor": name, "ok": False, "error": reason})
+            continue
+        if cli not in versions:
+            with tempfile.TemporaryDirectory() as tmp:
+                v_code, v_out, v_err = run(provider.version_cmd(), Path(tmp), VERSION_TIMEOUT_SECONDS, env)
+            versions[cli] = provider.parse_version(v_out, v_err) if v_code == 0 else ""
+        version = versions[cli]
+        key_tuple = (cli, version, model)
+        cache_key = json.dumps([cli, version, model])
+
+        if key_tuple in session_probes:
+            err = session_probes[key_tuple]
+            results.append({"executor": name, "ok": err is None, **({"error": err} if err else {})})
+            continue
+        if version and cache.get(cache_key, {}).get("ok") is True:
+            results.append({"executor": name, "ok": True})
+            continue
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_code, p_out, p_err = run(
+                provider.build_probe_cmd(model, PREFLIGHT_PROMPT),
+                Path(tmp),
+                PREFLIGHT_TIMEOUT_SECONDS,
+                env,
+            )
+        err = provider.parse_probe(p_code, p_out, p_err)
+        session_probes[key_tuple] = err
+        if err is None:
+            if version:
+                for old_k in [k for k, v in cache.items()
+                              if isinstance(v, dict) and v.get("cli") == cli and v.get("model") == model and k != cache_key]:
+                    del cache[old_k]
+                cache[cache_key] = {"cli": cli, "version": version, "model": model, "ok": True}
+                cache_dirty = True
+            results.append({"executor": name, "ok": True})
+        else:
+            log.warning("preflight fallito per %s (%s %s): %s", name, cli, model, err)
+            results.append({"executor": name, "ok": False, "error": err})
+
+    if cache_dirty:
+        save_preflight_cache(path, cache)
+    if api is not None and results:
+        api.preflight(results)
+    return results
+
+
+def run_preflight(api: Api, cache_path: Path | None = None, run=_run_probe_cmd) -> list[dict]:
+    executors = api.executors()
+    if not executors:
+        return []
+    return preflight_executors(executors, api=api, cache_path=cache_path, run=run)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Runner Jarvis")
     parser.add_argument("--once", action="store_true", help="prende al massimo un run, aspetta che finisca ed esce")
@@ -1572,10 +1718,20 @@ def main(argv: list[str] | None = None) -> None:
     signal.signal(signal.SIGTERM, on_term)
     log.info("runner avviato, jarvis su %s (%s)", env["JARVIS_URL"],
              f"tunnel ssh {env['JARVIS_SSH_HOST']}" if env["JARVIS_SSH_HOST"] else "connessione diretta")
+    last_preflight: float | None = None
     try:
         while not SHUTDOWN.is_set():
             job = None
             if pool.free() and tunnel.ensure():
+                if last_preflight is None or time.monotonic() - last_preflight >= PREFLIGHT_INTERVAL_SECONDS:
+                    try:
+                        run_preflight(api)
+                        last_preflight = time.monotonic()
+                    except (urllib.error.URLError, OSError) as e:
+                        log.warning("preflight: %s", e)
+                    except Exception:  # noqa: BLE001 - un errore imprevisto nel preflight non deve fermare il runner
+                        log.exception("preflight")
+                        last_preflight = time.monotonic()
                 try:
                     job = pool.claim()
                 except (urllib.error.URLError, OSError) as e:

@@ -326,6 +326,7 @@ notif.running: |-
       {who} is working on your machine
 notif.follows_plan: "\n    Following the plan #{plan_id} you approved."
 notif.quota_still_out: "\n    {executor} quota still exhausted: the counterpart starts."
+notif.preflight_still_out: "\n    {executor} unavailable (preflight failed): the counterpart starts."
 notif.to_fix: "\n    To fix: {feedback}."
 notif.cancelled: |-
   ⏹ Run #{run_id}: {ref} {title}
@@ -336,6 +337,7 @@ notif.pr_kind_draft: draft
 notif.pr_line: "\n    {kind} PR: {url}\n    {who} · {tests}"
 notif.restarted_from: "\n    Restarted from run #{parent} because the quota was exhausted."
 notif.done_by_counterpart: "\n    Done by the counterpart: {executor} quota exhausted."
+notif.done_by_counterpart_unavailable: "\n    Done by the counterpart: {executor} unavailable."
 notif.merge_order: "\n    Merge: submodule first; after the merge I realign the pointer in the app PR and write to you."
 notif.failed: |-
   ❌ Run #{run_id}: {ref} {title}
@@ -556,3 +558,7 @@ runs.err.update_no_run: run {run_id} does not exist
 runs.err.update_not_running: run {run_id} is not running ({status})
 runs.err.bad_status: 'invalid status: {status}'
 runs.err.bad_step: 'invalid step: {step}'
+runs.preflight_default_error: preflight probe failed
+preflight.notice_head: '⚠️ <b>Executor unavailable</b> (preflight on {runner}):'
+preflight.notice_line: '• <code>{executor}</code>: {error}'
+preflight.notice_foot: 'Runs will use the fallback until it passes preflight again.'

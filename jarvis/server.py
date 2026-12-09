@@ -11,8 +11,10 @@ POST /briefing/sent  {"date", "message_id"}: il briefing è stato inviato su Tel
 POST /reply    messaggio Telegram del topic Jarvis: {"chat_id", "thread_id", "from_id", "message_id", "text"}
                "briefing" rimanda il briefing di oggi, "aiuto" l'elenco dei comandi,
                "vai N" mette in coda per il runner, "coda" ne mostra lo stato
-POST /runner/claim   {"active": [run_id...]}: il runner chiede un altro run: {"run": {...} o null, "max_parallel"}
-POST /runner/update  {"run_id", "status"?, "step"?, "pr_url"?, ...}: progressi ed esito del run
+POST /runner/claim      {"active": [run_id...]}: il runner chiede un altro run: {"run": {...} o null, "max_parallel"}
+POST /runner/update     {"run_id", "status"?, "step"?, "pr_url"?, ...}: progressi ed esito del run
+GET  /runner/executors  elenco degli esecutori configurati (per il preflight all'avvio)
+POST /runner/preflight  {"runner_id"?, "results": [{"executor", "ok", "error"?}]}: esito del preflight sul runner
 
 /plan e /reply restituiscono `message` ({chat_id, thread_id, text, reply_to_message_id}) da inviare
 con parse_mode HTML, oppure null; `is_briefing` dice se dopo l'invio va chiamato /briefing/sent.
@@ -64,6 +66,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/sources":
             return self._send(200, self.app.cfg.sources())
+        if url.path == "/runner/executors":
+            return self._runner_executors()
         if url.path == "/briefing":
             try:
                 date = valid_date(parse_qs(url.query).get("date", [self.app.today()])[0])
@@ -82,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         if self.path not in ("/ingest", "/plan", "/briefing/sent", "/reply", "/runner/claim", "/runner/update",
-                             "/runner/peers", "/runner/message", "/runner/inbox"):
+                             "/runner/preflight", "/runner/peers", "/runner/message", "/runner/inbox"):
             return self._send(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY:
@@ -110,6 +114,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "is_briefing": False})
         if self.path == "/runner/claim":
             return self._claim(payload)
+        if self.path == "/runner/preflight":
+            return self._preflight(payload)
         if self.path == "/runner/update":
             return self._run_update(payload)
         if self.path in ("/runner/peers", "/runner/message", "/runner/inbox"):
@@ -138,6 +144,34 @@ class Handler(BaseHTTPRequestHandler):
             if (notice := job.pop("dependency_notice", None)) and self.app.notifier:
                 self.app.notifier.send(notice)
         self._send(200, {"run": job, "max_parallel": int(cfg.runner.get("max_parallel") or 1)})
+
+    def _runner_executors(self):
+        executors = [
+            {"name": name, "cli": e["cli"], "model": e["model"]}
+            for name, e in self.app.cfg.raw["executors"].items()
+            if not e.get("human") and e.get("cli") and e.get("model")
+        ]
+        self._send(200, {"executors": executors})
+
+    def _preflight(self, payload: dict):
+        raw_runner = payload.get("runner_id")
+        runner_id = raw_runner if raw_runner in ("mac", "vps") else runs.PRIMARY_RUNNER
+        if raw_runner not in (None, "mac", "vps"):
+            log.warning("runner_id sconosciuto %r nel preflight: trattato come %s", raw_runner, runner_id)
+        try:
+            with self.app.lock:
+                newly_failed = runs.record_preflight(self.app.conn, self.app.cfg, runner_id, payload.get("results"))
+        except runs.RunError as e:
+            return self._send(400, {"error": str(e)})
+        if newly_failed and self.app.notifier:
+            e = lambda s: html.escape(str(s), quote=False)  # noqa: E731
+            lines = [
+                t("preflight.notice_head", runner=e(runner_id)),
+                *(t("preflight.notice_line", executor=e(name), error=e(err)) for name, err in newly_failed),
+                t("preflight.notice_foot"),
+            ]
+            self.app.notifier.send("\n".join(lines))
+        self._send(200, {"ok": True, "notified": len(newly_failed)})
 
     def _mailbox(self, payload: dict):
         """Mailbox fra run attivi: il runner fa da tramite per gli agenti (che non vedono mai il suo token)."""

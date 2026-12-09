@@ -163,3 +163,32 @@ class ClaudeProvider(Provider):
 
     def quota_reset(self, output: str) -> str | None:
         return claude_reset(output)
+
+    def build_probe_cmd(self, model: str, prompt: str = "ping") -> list[str]:
+        return [
+            "claude", "-p", prompt,
+            "--model", model,
+            "--output-format", "json",
+            "--tools", "",
+            "--setting-sources", "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+        ]
+
+    def parse_probe(self, code: int, stdout: str, stderr: str) -> str | None:
+        if code == 124:
+            return t("prov.agent_timeout")
+        data = last_result(stdout)
+        if data is None:
+            if code == 0 and stdout.strip():
+                return None
+            return f"claude exit {code}: {tail(stderr or stdout, 5)[-300:]}"
+        summary = str(data.get("result") or "")
+        if data.get("is_error"):
+            return f"claude: {data.get('subtype')}: {summary[-300:]}"
+        if len(summary) < 400 and CLAUDE_LIMIT.search(summary):
+            return f"claude: {summary.strip()[:300]}"
+        if code != 0:
+            return f"claude exit {code}: {tail(stderr or stdout, 5)[-300:]}"
+        return None

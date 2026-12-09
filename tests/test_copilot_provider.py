@@ -106,3 +106,13 @@ def test_event_lines_and_allowed_commands():
     assert cp.event_lines(json.loads(JSONL.splitlines()[13])) == ["💬 PONG"]
     allowed = cp.allowed_commands(["./gradlew test"], ["lib"])
     assert "./gradlew" in allowed and "git -C lib status" in allowed
+
+
+def test_probe_cmd_and_parse():
+    cmd = cp.build_probe_cmd("auto", "ping")
+    assert cmd[:4] == ["copilot", "-p", "ping", "--model"]
+    assert "--deny-tool=write" in cmd and "--deny-tool=shell" in cmd and "--no-custom-instructions" in cmd
+    assert cp.parse_probe(0, JSONL, "") is None
+    assert "login" in cp.parse_probe(1, "", NOT_LOGGED_IN).lower() or "autentic" in cp.parse_probe(1, "", NOT_LOGGED_IN).lower()
+    err = cp.parse_probe(1, "", 'Error: Model "retired-model" from --model flag is not available.')
+    assert err and "retired-model" in err
