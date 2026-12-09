@@ -56,6 +56,14 @@ def test_claude_fixtures():
     assert usage["local_command"] == "usage"
     assert "subscription" in usage["result"]
 
+    # Stream-json with permission_denials
+    from jarvis.providers.claude import ClaudeProvider
+    denied_stream = (claude_dir / "stream_denied.jsonl").read_text()
+    assert ClaudeProvider().permission_denials(denied_stream) == [
+        "Bash: git push origin main",
+        "WebFetch: https://example.com/spec",
+    ]
+
 
 def test_copilot_fixtures():
     copilot_dir = FIXTURES_DIR / "copilot"

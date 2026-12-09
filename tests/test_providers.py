@@ -392,3 +392,38 @@ def test_example_config_for_the_open_source_repo_loads():
                                        root / "oss-template" / "config" / "projects.example.yaml") if p.exists()))
     assert cfg.owner_name == "Alex" and cfg.fallback_chain("claude-sonnet") == ["antigravity"]
     assert cfg.counterpart("antigravity") == "claude-sonnet" and cfg.submodule_parent("my-shared") == ("my-service", "libs/shared")
+
+
+def test_permission_denials_extraction_and_masking(tmp_path, monkeypatch):
+    from jarvis.providers.copilot import CopilotProvider
+    stream = "\n".join([
+        json.dumps({"type": "system", "subtype": "init"}),
+        json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": "Done",
+            "permission_denials": [
+                {"tool_name": "Bash", "tool_input": {"command": "curl -H 'Authorization: Bearer secret123' https://x"}},  # gitleaks:allow
+                {"tool_name": "Edit", "tool_input": {"file_path": "/wt/proj/a.py"}},
+                {"tool_name": "Bash", "tool_input": {"command": "curl -H 'Authorization: Bearer secret123' https://x"}},  # gitleaks:allow
+                "raw denial",
+            ],
+        }),
+    ])
+    denials = claude.permission_denials(stream, root="/wt/proj")
+    assert len(denials) == 3
+    assert denials[0].startswith("Bash: curl -H 'Authorization: ***") and "secret123" not in denials[0]
+    assert denials[1] == "Edit: a.py"
+    assert denials[2] == "raw denial"
+    assert claude.permission_denials("not json") == []
+
+    monkeypatch.setattr("jarvis.providers.agy.AGY_CONVERSATIONS", tmp_path)
+    (tmp_path / "c2.db").write_bytes(b'x"CommandLine":"rm -rf /tmp/foo"y')
+    agy_out = json.dumps({"event": "result", "result": {
+        "status": "SUCCESS", "response": "Ok", "conversation_id": "c2",
+        "denied_actions": [{"display_name": "run_command"}],
+    }})
+    assert agy.permission_denials(agy_out) == ["run_command: rm -rf /tmp/foo"]
+    assert agy.permission_denials(json.dumps({"response": "Ok"})) == []
+    assert CopilotProvider().permission_denials("{}") == []

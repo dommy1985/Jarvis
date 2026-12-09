@@ -6,6 +6,9 @@ Upgrade order when a release touches the server–runner contract: server first,
 
 ## [Unreleased]
 
+### Added
+- **Remember permission denials across attempts** (#21). The runner extracts denied tool calls (`permission_denials` from Claude `stream-json` `result`, `denied_actions` from `agy`) at the end of execution/repair runs and sends them via `permission_denials` on `/runner/update`. The server masks and stores them at the tail of `run_log` (no DB migration) and passes them via `denied_tools` on `/runner/claim` for `go N`, `repair`, and `fallback` (excluding read-only `plan` and `review` runs, and resetting after an approved merged PR), adding a localized note to the prompt so the agent does not retry the refused commands.
+
 ### Security
 - **Reject hidden Unicode in previews** (#20). GitHub command interpretation/validation/preview (`jarvis/commands.py`) and plan previews/approval/revision (`jarvis/runs.py`) now detect and refuse payloads containing bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) or Unicode tag characters (`U+E0000`–`U+E007F`), including subdivision flag emoji that rely on tag characters. Plan notifications replace tainted previews with a localized refusal notice and block `approve`.
 

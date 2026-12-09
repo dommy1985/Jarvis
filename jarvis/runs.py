@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from jarvis import checks, plantext, providers
 from jarvis.briefing import short_ref
 from jarvis.config import Config
-from jarvis.i18n import alternation, get_locale, messages, t, words
+from jarvis.i18n import alternation, every, get_locale, messages, t, words
 from jarvis.outcomes import feedback_line
 from jarvis.redact import mask
 from jarvis.unicode_guard import find_hidden_unicode
@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 BASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 LOG_KEEP_DAYS = 7
 LOG_PER_RUN = 300
+DENIAL_MAX_ITEMS = 20
+DENIAL_MAX_CHARS = 240
 RUNNER_OFFLINE_MINUTES = 3  # il runner chiede lavoro ogni minuto
 FAILOVER_AFTER_MINUTES = 5  # default di runner.failover_after_minutes: Mac offline da tanto, i run "auto" vanno al VPS
 PRIMARY_RUNNER = "mac"
@@ -708,7 +710,7 @@ def _eligible(conn: sqlite3.Connection, cfg: Config, row: sqlite3.Row, runner_id
     return target == runner_id
 
 
-CLAIM_SELECT = """SELECT r.id, r.target, r.executor, r.model, r.kind, r.parent_run_id, r.feedback, r.fallback_from, r.base_branch,
+CLAIM_SELECT = """SELECT r.id, r.task_id, r.target, r.executor, r.model, r.kind, r.parent_run_id, r.feedback, r.fallback_from, r.base_branch,
                   r.plan_of, r.plan_note, r.owner_note, r.parallel_group, r.depends_on_run, i.depends_on,
                   t.source, t.external_id,
                   COALESCE(r.project, t.project) AS project, t.project AS task_project,
@@ -829,7 +831,41 @@ def claim(conn: sqlite3.Connection, cfg: Config, runner_id: str = PRIMARY_RUNNER
     elif row["kind"] == "agent" and row["parent_run_id"]:  # ripartito con la controparte per quota esaurita
         job["fallback_from"] = conn.execute("SELECT executor FROM runs WHERE id = ?",
                                             (row["parent_run_id"],)).fetchone()["executor"]
+    if denials := _previous_denials(conn, row):
+        job["denied_tools"] = denials
     return job
+
+
+def _previous_denials(conn: sqlite3.Connection, row: sqlite3.Row | dict) -> list[str]:
+    """Comandi/tool rifiutati in run precedenti sullo stesso task (go N, repair, fallback), dopo l'ultimo
+    run concluso con PR approvata/mergiata. Legge da run_log (nessuna migrazione DB); esclude piano e realign."""
+    if row["kind"] not in ("agent", "repair"):
+        return []
+    cutoff = conn.execute(
+        """SELECT COALESCE(MAX(id), 0) FROM runs
+           WHERE task_id = ? AND id < ? AND status = 'done'
+             AND pr_outcome IN ('approved_as_is', 'approved_with_changes')""",
+        (row["task_id"], row["id"]),
+    ).fetchone()[0]
+    markers = every("marker.denied_tool")
+    rows = conn.execute(
+        """SELECT l.line FROM run_log l JOIN runs r ON r.id = l.run_id
+           WHERE r.task_id = ? AND r.kind IN ('agent', 'repair') AND r.id > ? AND r.id < ?
+           ORDER BY l.id ASC""",
+        (row["task_id"], cutoff, row["id"]),
+    ).fetchall()
+    denials: list[str] = []
+    for r in rows:
+        line = r["line"]
+        for prefix in markers:
+            if line.startswith(prefix):
+                tool = line[len(prefix):].strip()
+                if tool and tool not in denials:
+                    denials.append(tool)
+                break
+        if len(denials) >= DENIAL_MAX_ITEMS:
+            break
+    return denials
 
 
 def cli_exhausted(conn: sqlite3.Connection, cli: str) -> str | None:
@@ -917,6 +953,14 @@ def update(conn: sqlite3.Connection, run_id: int, payload: dict, cfg: Config | N
         fields["sub_pr_urls"] = json.dumps([str(u) for u in payload["sub_pr_urls"]][:5])
     if payload.get("log"):
         add_log(conn, run_id, list(payload["log"]))
+    if run["kind"] in ("agent", "repair") and isinstance(raw_denials := payload.get("permission_denials"), list):
+        marker = t("marker.denied_tool")
+        clean_denials = list(dict.fromkeys(
+            s for item in raw_denials if isinstance(item, str)
+            and (s := mask(item).replace("\n", " ").replace("\r", " ").strip()[:DENIAL_MAX_CHARS])
+        ))[:DENIAL_MAX_ITEMS]
+        if clean_denials:
+            add_log(conn, run_id, [t("runs.log_denied", marker=marker, tool=d) for d in clean_denials])
     if run["kind"] == "plan" and status == "done" and payload.get("plan"):
         fields["plan_text"], fields["plan_state"] = str(payload["plan"])[:12000], "proposed"
     if payload.get("review") is not None:

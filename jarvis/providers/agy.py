@@ -8,7 +8,7 @@ from pathlib import Path
 
 from jarvis.i18n import t
 from jarvis.providers.base import QUOTA, Provider, ProviderError, last_result, tail
-from jarvis.providers.events import agy_event_lines
+from jarvis.providers.events import agy_event_lines, clean_denials, format_denied_tool, short
 
 log = logging.getLogger("jarvis.providers.agy")
 
@@ -152,6 +152,23 @@ class AgyProvider(Provider):
 
     def event_lines(self, event: dict, root: str | None = None) -> list[str]:
         return agy_event_lines(event, root)
+
+    def permission_denials(self, output: str, root: str | None = None) -> list[str]:
+        data = last_result(output)
+        denied = (data or {}).get("denied_actions")
+        if not isinstance(denied, list) or not denied:
+            return []
+        command = agy_last_command((data or {}).get("conversation_id"))
+        formatted: list[str] = []
+        for idx, entry in enumerate(denied):
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("display_name") or entry.get("name") or "?")
+            if idx == 0 and command:
+                formatted.append(format_denied_tool(name, {"CommandLine": command}, root))
+            else:
+                formatted.append(short(name, root, 180))
+        return clean_denials(formatted)
 
     def allowed_commands(self, commands: Sequence[str | None], submodule_paths: Sequence[str]) -> list[str]:
         return AGY_COMMANDS + [f"git -C {path} {c}" for path in submodule_paths for c in SUBMODULE_GIT]

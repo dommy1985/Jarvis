@@ -97,6 +97,10 @@ class Provider(ABC):
         """Righe di log dal vivo per un evento stream-json dell'agente."""
         return []
 
+    def permission_denials(self, output: str, root: str | None = None) -> list[str]:
+        """Chiamate a strumenti o comandi negati durante l'esecuzione, formattate e mascherate."""
+        return []
+
     def usage(self, run: Callable) -> list[dict]:
         """Capability "quota": snapshot delle quote residue (eventi 'snapshot'). `run(cmd, cwd, timeout)` -> (code, out)."""
         return []

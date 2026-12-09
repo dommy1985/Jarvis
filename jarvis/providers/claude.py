@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jarvis.i18n import t
 from jarvis.providers.base import QUOTA, Provider, ProviderError, last_result, tail
-from jarvis.providers.events import claude_event_lines
+from jarvis.providers.events import claude_event_lines, clean_denials, format_denied_tool, short
 
 # Risposta di claude -p a quota finita: a volte arriva come risultato normale (is_error false), quindi solo su testi brevi.
 CLAUDE_LIMIT = re.compile(r"usage limit reached|limit reached\s*[∙·|]|hit your (?:usage |session |weekly )?limit",
@@ -142,6 +142,21 @@ class ClaudeProvider(Provider):
 
     def event_lines(self, event: dict, root: str | None = None) -> list[str]:
         return claude_event_lines(event, root)
+
+    def permission_denials(self, output: str, root: str | None = None) -> list[str]:
+        data = last_result(output)
+        raw = (data or {}).get("permission_denials")
+        if not isinstance(raw, list):
+            return []
+        formatted: list[str] = []
+        for entry in raw:
+            if isinstance(entry, str):
+                formatted.append(short(entry, root, 180))
+            elif isinstance(entry, dict):
+                name = str(entry.get("tool_name") or entry.get("name") or "")
+                args = entry.get("tool_input") if isinstance(entry.get("tool_input"), dict) else entry.get("input")
+                formatted.append(format_denied_tool(name, args, root))
+        return clean_denials(formatted)
 
     def allowed_commands(self, commands: Sequence[str | None], submodule_paths: Sequence[str]) -> list[str]:
         return [r[5:-3] for r in command_rules(*commands)]  # "Bash(x:*)" -> "x"

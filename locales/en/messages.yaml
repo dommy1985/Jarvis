@@ -276,6 +276,7 @@ runs.msg.bad_reply: "message {msg_id} is not a question that run sent you"
 runs.msg.cross_wait: "cross wait: run #{run_id} is already waiting for your answer, reply to its message first"
 runs.msg.log_sent: "✉️ → #{run_id} (msg {msg_id}): {body}"
 runs.msg.log_received: "✉️ ← #{run_id} (msg {msg_id}): {body}"
+runs.log_denied: "{marker} {tool}"
 runs.repair_rebase: "First it rebases it onto the normal base (the PR of #{run_id} is merged)."
 outcomes.stacked_rebase: "⛓ The PR of #{below} is merged: the PR of run #{run_id} was stacked on it. Send <code>repair {run_id}</code> to rebase it onto the normal base."
 runs.wait.dependency: "waiting for #{run} (dependency)"
@@ -409,6 +410,7 @@ schema.missing: '{path}: missing {key}'
 schema.extra: '{path}: unexpected field {key}'
 marker.repair_comment: 🛠 Jarvis repair
 marker.submodule_comment: Submodule PR `
+marker.denied_tool: '🚫 Denied:'
 runner.unknown_cli: 'unknown cli: {cli}'
 runner.none: none
 runner.commands_skip_permissions: any local command the task needs, run from this folder; no push, `gh`, global installs or changes outside the worktree
@@ -417,6 +419,7 @@ runner.note_submodule: '`{path}` is a submodule (separate repo). If the task req
 runner.note_submodule_test: ' Submodule tests: `cd {path} && {test}`.'
 runner.note_focus: 'The task belongs to the submodule `{focus}`: the fix goes there, touch the app only if needed to adapt it.'
 runner.user_note: 'Owner instructions: {note}'
+runner.note_denied: 'These commands were refused last time: {commands}; do not retry them, find another way or explain.'
 runner.note_submodule_plan: '`{path}` is a submodule (separate repo) and may be touched by the work: also read its rules (`{path}/AGENTS.md`).'
 runner.tests_passed: passed
 runner.tests_failed: failed

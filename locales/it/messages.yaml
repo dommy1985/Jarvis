@@ -276,6 +276,7 @@ runs.msg.bad_reply: "il messaggio {msg_id} non è una domanda che ti ha fatto qu
 runs.msg.cross_wait: "attesa incrociata: il run #{run_id} aspetta già una tua risposta, rispondi prima al suo messaggio"
 runs.msg.log_sent: "✉️ → #{run_id} (msg {msg_id}): {body}"
 runs.msg.log_received: "✉️ ← #{run_id} (msg {msg_id}): {body}"
+runs.log_denied: "{marker} {tool}"
 runs.repair_rebase: "Prima la ribaso sulla base normale (la PR di #{run_id} è mergiata)."
 outcomes.stacked_rebase: "⛓ La PR di #{below} è mergiata: la PR del run #{run_id} era impilata lì. Scrivi <code>ripara {run_id}</code> per ribasarla sulla base normale."
 runs.wait.dependency: "aspetta #{run} (dipendenza)"
@@ -409,6 +410,7 @@ schema.missing: '{path}: manca {key}'
 schema.extra: '{path}: campo non previsto {key}'
 marker.repair_comment: 🛠 Riparazione Jarvis
 marker.submodule_comment: PR del submodule `
+marker.denied_tool: '🚫 Negato:'
 runner.unknown_cli: 'cli sconosciuta: {cli}'
 runner.none: nessuno
 runner.commands_skip_permissions: tutti quelli locali che servono al task, lanciati da questa cartella; niente push, `gh`, installazioni globali o modifiche fuori dal worktree
@@ -417,6 +419,7 @@ runner.note_submodule: '`{path}` è un submodule (repo separato). Se il task ric
 runner.note_submodule_test: ' Test del submodule: `cd {path} && {test}`.'
 runner.note_focus: 'Il task è del submodule `{focus}`: il fix va lì, l''app si tocca solo se serve ad adattarla.'
 runner.user_note: 'Istruzioni dell''owner: {note}'
+runner.note_denied: 'Questi comandi sono stati rifiutati l''ultima volta: {commands}; non riprovarli, trova un altro modo o spiega perché sei bloccato.'
 runner.note_submodule_plan: '`{path}` è un submodule (repo separato) e può essere toccato dal lavoro: leggi anche le sue regole (`{path}/AGENTS.md`).'
 runner.tests_passed: passati
 runner.tests_failed: falliti
