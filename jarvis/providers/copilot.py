@@ -158,3 +158,14 @@ class CopilotProvider(Provider):
     def allowed_commands(self, commands: Sequence[str | None], submodule_paths: Sequence[str]) -> list[str]:
         base = [r[5:-3] for r in command_rules(*commands)]  # "Bash(x:*)" -> "x"
         return base + [f"git -C {path} {c}" for path in submodule_paths for c in SUBMODULE_GIT]
+
+    def build_probe_cmd(self, model: str, prompt: str = "ping") -> list[str]:
+        return ["copilot", "-p", prompt, "--model", model, *COMMON, "--allow-all-tools",
+                "--deny-tool=write", "--deny-tool=shell", "--disable-builtin-mcps", "--no-custom-instructions"]
+
+    def parse_probe(self, code: int, stdout: str, stderr: str) -> str | None:
+        if code == 124:
+            return t("prov.agent_timeout")
+        events, other = parse_events(stdout)
+        error, _ = _failure(code, events, other + "\n" + stderr)
+        return error

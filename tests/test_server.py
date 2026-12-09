@@ -68,3 +68,30 @@ def test_plan_and_briefing_endpoints(tmp_path):
         assert call(f"{url}/plan", body={"date": "11/10"})[0] == 400
     finally:
         server.shutdown()
+
+
+def test_runner_preflight_routes_auth(tmp_path):
+    app_no_rt = App(config.load(CONFIG), str(tmp_path / "n.db"), token="secret", runner_token="")
+    srv_no_rt = app_no_rt.server("127.0.0.1", 0)
+    threading.Thread(target=srv_no_rt.serve_forever, daemon=True).start()
+    url0 = f"http://127.0.0.1:{srv_no_rt.server_address[1]}"
+    try:
+        assert call(f"{url0}/runner/executors", token="rt")[0] == 503
+        assert call(f"{url0}/runner/preflight", body={"results": []}, token="rt")[0] == 503
+    finally:
+        srv_no_rt.shutdown()
+
+    app = App(config.load(CONFIG), str(tmp_path / "r.db"), token="secret", runner_token="rt")
+    srv = app.server("127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        assert call(f"{url}/runner/executors", token=None)[0] == 401
+        assert call(f"{url}/runner/executors", token="secret")[0] == 401  # API token non basta per /runner/*
+        assert call(f"{url}/runner/preflight", body={"results": []}, token="wrong")[0] == 401
+        status, body = call(f"{url}/runner/executors", token="rt")
+        assert status == 200
+        names = {e["name"] for e in body["executors"]}
+        assert "claude-sonnet" in names and "antigravity" in names and "me" not in names
+    finally:
+        srv.shutdown()

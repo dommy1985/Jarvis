@@ -55,6 +55,28 @@ class Provider(ABC):
         import shutil
         return None if shutil.which(self.binary) else t("prov.missing_binary", binary=self.binary)
 
+    def version_cmd(self) -> list[str]:
+        """Comando per leggere la versione della CLI (usato come chiave della cache di preflight)."""
+        return [self.binary, "--version"]
+
+    def parse_version(self, stdout: str, stderr: str = "") -> str:
+        """Prima riga non vuota di `cli --version` (evita rumore tipo avvisi di aggiornamento)."""
+        return next((line.strip() for line in (stdout or stderr).splitlines() if line.strip()), "")
+
+    def build_probe_cmd(self, model: str, prompt: str = "ping") -> list[str]:
+        """Comando minimo per verificare che login e modello rispondano senza strumenti né progetto."""
+        return self.build_structured_cmd(model, "", prompt, {"type": "object"})
+
+    def parse_probe(self, code: int, stdout: str, stderr: str) -> str | None:
+        """None se la sonda di preflight ha risposto senza errori, altrimenti il messaggio d'errore."""
+        combined = stdout + ("\n" + stderr if stderr else "")
+        _, err, _ = self.parse_output(code, combined)
+        if err:
+            return err
+        if code != 0:
+            return f"{self.name} exit {code}: {tail(stderr or stdout, 5)[-300:]}"
+        return None
+
     @abstractmethod
     def build_exec_cmd(self, executor: dict, prompt: str, *, commands: Sequence[str | None],
                        skip_permissions: bool, timeout_minutes: int) -> list[str]:

@@ -326,6 +326,7 @@ notif.running: |-
       {who} al lavoro sul Mac
 notif.follows_plan: "\n    Segue il piano #{plan_id} che hai approvato."
 notif.quota_still_out: "\n    Quota di {executor} ancora esaurita: parte la controparte."
+notif.preflight_still_out: "\n    {executor} non disponibile (preflight fallito): parte la controparte."
 notif.to_fix: "\n    Da sistemare: {feedback}."
 notif.cancelled: |-
   ⏹ Run #{run_id}: {ref} {title}
@@ -336,6 +337,7 @@ notif.pr_kind_draft: draft
 notif.pr_line: "\n    PR {kind}: {url}\n    {who} · {tests}"
 notif.restarted_from: "\n    Ripartito dal run #{parent} per quota esaurita."
 notif.done_by_counterpart: "\n    Fatto dalla controparte: quota di {executor} esaurita."
+notif.done_by_counterpart_unavailable: "\n    Fatto dalla controparte: {executor} non disponibile."
 notif.merge_order: "\n    Merge: prima il submodule; dopo il merge riallineo io il puntatore nella PR app e ti scrivo."
 notif.failed: |-
   ❌ Run #{run_id}: {ref} {title}
@@ -556,3 +558,7 @@ runs.err.update_no_run: run {run_id} inesistente
 runs.err.update_not_running: run {run_id} non è in esecuzione ({status})
 runs.err.bad_status: 'stato non valido: {status}'
 runs.err.bad_step: 'step non valido: {step}'
+runs.preflight_default_error: sonda di preflight fallita
+preflight.notice_head: '⚠️ <b>Esecutore non disponibile</b> (preflight su {runner}):'
+preflight.notice_line: '• <code>{executor}</code>: {error}'
+preflight.notice_foot: 'I run useranno il fallback finché non supera di nuovo il preflight.'

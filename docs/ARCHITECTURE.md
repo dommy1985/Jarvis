@@ -36,7 +36,7 @@ Jarvis proposes, you decide. No irreversible action happens without your approva
 
 ## Choosing an executor
 
-Priority: your override on Telegram > project rule (`override`) > the planner's proposal > fallback. If the chosen executor is out of quota or its CLI is not installed on the runner machine, the run restarts with the first executor of its `fallbacks` list that was not tried and is not currently avoided. Providers with a usage command (`quota` capability) are checked before a run starts; for the others the server avoids a provider for the reset time reported in its last rate-limit message (default one hour). When the list is exhausted the run stays failed and you are told.
+Priority: your override on Telegram > project rule (`override`) > the planner's proposal > fallback. If the chosen executor failed startup preflight, is out of quota, or its CLI is not installed on the runner machine, the run restarts with the first executor of its `fallbacks` list that was not tried and is not currently avoided. At runner startup (and when a CLI version changes), the runner probes each configured executor with a one-word prompt in an empty temporary directory, caching passing results locally in `~/.jarvis/preflight-cache.json` keyed by `(cli, cli --version, model)`; failing executors are reported to `/runner/preflight` (TTL 2 hours), avoided per runner, and produce one Telegram notice. Providers with a usage command (`quota` capability) are checked before a run starts; for the others the server avoids a provider for the reset time reported in its last rate-limit message (default one hour). When the list is exhausted the run stays failed and you are told.
 
 ## Data
 

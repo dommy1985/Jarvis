@@ -614,11 +614,12 @@ def can_start(cfg: Config, run: dict, running: list[dict]) -> str | None:
     return None
 
 
-def _effective_executor(conn: sqlite3.Connection, cfg: Config, row: sqlite3.Row) -> str:
+def _effective_executor(conn: sqlite3.Connection, cfg: Config, row: sqlite3.Row,
+                        runner_id: str = PRIMARY_RUNNER) -> str:
     """L'esecutore con cui il run partirebbe: come _avoid_exhausted, ma senza scrivere niente."""
-    if row["kind"] not in ("agent", "repair", "plan") or not _avoided(conn, cfg, row["executor"]):
+    if row["kind"] not in ("agent", "repair", "plan") or not _avoided(conn, cfg, row["executor"], runner_id):
         return row["executor"]
-    return _next_executor(conn, cfg, row["executor"], {row["executor"]}) or row["executor"]
+    return _next_executor(conn, cfg, row["executor"], {row["executor"]}, runner_id) or row["executor"]
 
 
 APPROVED = ("approved_as_is", "approved_with_changes")
@@ -670,9 +671,10 @@ def dependencies(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     return out
 
 
-def _candidate(cfg: Config, conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+def _candidate(cfg: Config, conn: sqlite3.Connection, row: sqlite3.Row,
+               runner_id: str = PRIMARY_RUNNER) -> dict:
     parent = cfg.submodule_parent(row["task_project"])
-    executor = _effective_executor(conn, cfg, row)
+    executor = _effective_executor(conn, cfg, row, runner_id)
     return {"kind": row["kind"], "project": parent[0] if parent else row["project"],
             "cli": _cli(cfg, executor) if row["kind"] != "realign" else None, "parent_run_id": row["parent_run_id"],
             "parallel_group": row["parallel_group"], "wait_on": dependencies(conn, row)["wait_on"]}
@@ -683,7 +685,9 @@ def waiting(conn: sqlite3.Connection, cfg: Config) -> dict[int, str]:
     running = _running(conn, cfg)
     out = {}
     for row in conn.execute(CLAIM_SELECT + " ORDER BY r.id").fetchall():
-        candidate = _candidate(cfg, conn, row)
+        target = run_target(cfg, row)
+        runner_id = target if target in ("mac", "vps") else PRIMARY_RUNNER
+        candidate = _candidate(cfg, conn, row, runner_id)
         reason = can_start(cfg, candidate, running)
         if reason:
             out[row["id"]] = t(f"runs.wait.{reason}", cli=candidate["cli"] or "",
@@ -728,7 +732,7 @@ def claim(conn: sqlite3.Connection, cfg: Config, runner_id: str = PRIMARY_RUNNER
         return None
     row = next((r for r in conn.execute(CLAIM_SELECT + " ORDER BY r.id").fetchall()
                 if _eligible(conn, cfg, r, runner_id)
-                and can_start(cfg, _candidate(cfg, conn, r), running) is None), None)
+                and can_start(cfg, _candidate(cfg, conn, r, runner_id), running) is None), None)
     if row is None:
         return None
     now = _iso(_now())
@@ -738,7 +742,7 @@ def claim(conn: sqlite3.Connection, cfg: Config, runner_id: str = PRIMARY_RUNNER
         (now, now, runner_id, row["id"]),
     )
     if row["kind"] in ("agent", "repair", "plan"):
-        row = _avoid_exhausted(conn, cfg, row)
+        row = _avoid_exhausted(conn, cfg, row, runner_id)
     # Il task di un submodule (my-lib) gira nel worktree del progetto che lo include.
     parent = cfg.submodule_parent(row["task_project"])
     run_project = parent[0] if parent else row["project"]
@@ -892,30 +896,111 @@ def claude_exhausted(conn: sqlite3.Connection) -> str | None:
     return cli_exhausted(conn, "claude")
 
 
-def _avoided(conn: sqlite3.Connection, cfg: Config, executor: str) -> bool:
-    """True se l'esecutore va evitato in partenza: provider senza /usage con un rate limit ancora attivo."""
+PREFLIGHT_TTL_HOURS = 2
+
+
+def preflight_state(conn: sqlite3.Connection, runner_id: str = PRIMARY_RUNNER) -> dict[str, dict]:
+    """Esecutori attualmente falliti al preflight su `runner_id` (voci più vecchie di PREFLIGHT_TTL_HOURS ignorate)."""
+    raw = checks.get(conn, f"preflight:{runner_id}")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    failed = data.get("failed") if isinstance(data, dict) else None
+    if not isinstance(failed, dict):
+        return {}
+    cutoff = _now() - timedelta(hours=PREFLIGHT_TTL_HOURS)
+    active: dict[str, dict] = {}
+    for name, entry in failed.items():
+        if not isinstance(entry, dict) or not entry.get("error"):
+            continue
+        try:
+            at = datetime.fromisoformat(str(entry.get("at") or ""))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if at > cutoff:
+            active[name] = entry
+    return active
+
+
+def preflight_failed(conn: sqlite3.Connection, executor: str, runner_id: str = PRIMARY_RUNNER) -> str | None:
+    """Messaggio d'errore dell'ultimo preflight fallito per `(runner_id, executor)`, o None."""
+    entry = preflight_state(conn, runner_id).get(executor)
+    return str(entry["error"]) if entry else None
+
+
+def record_preflight(conn: sqlite3.Connection, cfg: Config, runner_id: str,
+                     results: list) -> list[tuple[str, str]]:
+    """Sostituisce lo stato di preflight di `runner_id` con `results` ([{executor, ok, error?}]).
+
+    Restituisce `[(executor, error)]` solo per gli esecutori appena passati a fallito (non già attivi)."""
+    if not isinstance(results, list):
+        raise RunError("results must be a list")
+    prev = preflight_state(conn, runner_id)
+    executors = cfg.raw["executors"]
+    now = _iso(_now())
+    new_failed: dict[str, dict] = {}
+    newly_failed: list[tuple[str, str]] = []
+    for item in results:
+        if not isinstance(item, dict) or not isinstance(item.get("executor"), str) or not item["executor"] \
+                or not isinstance(item.get("ok"), bool):
+            raise RunError("each preflight result requires executor (str) and ok (bool)")
+        name = item["executor"]
+        if name not in executors or executors[name].get("human"):
+            continue
+        if not item["ok"]:
+            err = mask(str(item.get("error") or t("runs.preflight_default_error"))).strip()[:300]
+            new_failed[name] = {"error": err, "at": now}
+            if name not in prev:
+                newly_failed.append((name, err))
+    key = f"preflight:{runner_id}"
+    if new_failed:
+        checks.record(conn, key, json.dumps({"updated_at": now, "failed": new_failed}, ensure_ascii=False))
+    else:
+        conn.execute("DELETE FROM state WHERE key = ?", (key,))
+    return newly_failed
+
+
+def _avoided(conn: sqlite3.Connection, cfg: Config, executor: str, runner_id: str = PRIMARY_RUNNER) -> bool:
+    """True se l'esecutore va evitato in partenza: preflight fallito o provider senza /usage con rate limit attivo."""
+    if preflight_failed(conn, executor, runner_id) is not None:
+        return True
     cli = cfg.raw["executors"].get(executor, {}).get("cli")
     return not providers.can(cli, "quota") and cli_exhausted(conn, cli) is not None
 
 
-def _next_executor(conn: sqlite3.Connection, cfg: Config, root: str, tried: set[str]) -> str | None:
+def _next_executor(conn: sqlite3.Connection, cfg: Config, root: str, tried: set[str],
+                   runner_id: str = PRIMARY_RUNNER) -> str | None:
     """Il primo esecutore del fallback di `root` non ancora provato e non da evitare."""
-    return next((e for e in cfg.fallback_chain(root) if e not in tried and not _avoided(conn, cfg, e)), None)
+    return next((e for e in cfg.fallback_chain(root) if e not in tried and not _avoided(conn, cfg, e, runner_id)), None)
 
 
-def _avoid_exhausted(conn: sqlite3.Connection, cfg: Config, row: sqlite3.Row) -> sqlite3.Row | dict:
-    """Run con la quota ancora esaurita: parte subito col primo esecutore disponibile del fallback, invece di
-    fallire dopo il setup."""
+def _avoid_exhausted(conn: sqlite3.Connection, cfg: Config, row: sqlite3.Row,
+                     runner_id: str = PRIMARY_RUNNER) -> sqlite3.Row | dict:
+    """Run con esecutore non disponibile in partenza: parte subito col primo esecutore disponibile del fallback.
+    Se tutti i fallback sono da evitare, lascia l'esecutore originale perché il run fallisca in modo visibile."""
     executors = cfg.raw["executors"]
-    if not _avoided(conn, cfg, row["executor"]):
+    if not _avoided(conn, cfg, row["executor"], runner_id):
         return row
-    other = _next_executor(conn, cfg, row["executor"], {row["executor"]})
+    other = _next_executor(conn, cfg, row["executor"], {row["executor"]}, runner_id)
     if other is None:
         return row
-    conn.execute("""UPDATE runs SET executor = ?, model = ?, fallback_from = ?, rate_limit_hits = rate_limit_hits + 1
-                    WHERE id = ?""", (other, executors[other]["model"], row["executor"], row["id"]))
-    conn.execute("""UPDATE briefing_items SET final_executor = ?, decision_source = 'quota_fallback'
-                    WHERE id = (SELECT briefing_item_id FROM runs WHERE id = ?)""", (other, row["id"]))
+    cli = executors.get(row["executor"], {}).get("cli")
+    quota_out = not providers.can(cli, "quota") and cli_exhausted(conn, cli) is not None
+    if quota_out:
+        conn.execute("""UPDATE runs SET executor = ?, model = ?, fallback_from = ?, rate_limit_hits = rate_limit_hits + 1
+                        WHERE id = ?""", (other, executors[other]["model"], row["executor"], row["id"]))
+        conn.execute("""UPDATE briefing_items SET final_executor = ?, decision_source = 'quota_fallback'
+                        WHERE id = (SELECT briefing_item_id FROM runs WHERE id = ?)""", (other, row["id"]))
+    else:
+        conn.execute("""UPDATE runs SET executor = ?, model = ?, fallback_from = ? WHERE id = ?""",
+                     (other, executors[other]["model"], row["executor"], row["id"]))
+        conn.execute("""UPDATE briefing_items SET final_executor = ?
+                        WHERE id = (SELECT briefing_item_id FROM runs WHERE id = ?)""", (other, row["id"]))
     return {**dict(row), "executor": other, "model": executors[other]["model"], "fallback_from": row["executor"]}
 
 
@@ -1016,7 +1101,7 @@ def _fallback(conn: sqlite3.Connection, cfg: Config, run: dict) -> None:
         root = current["fallback_from"] or current["executor"]
         current = (conn.execute("SELECT * FROM runs WHERE id = ? AND kind = 'agent'",
                                 (current["parent_run_id"],)).fetchone() if current["parent_run_id"] else None)
-    other = _next_executor(conn, cfg, root, tried)
+    other = _next_executor(conn, cfg, root, tried, run.get("runner_id") or PRIMARY_RUNNER)
     if other is None:
         return
     conn.execute(
@@ -1098,7 +1183,10 @@ def notification(conn: sqlite3.Connection, run: dict) -> str | None:
         if run.get("plan_of") and run.get("kind") == "agent":
             text += t("notif.follows_plan", plan_id=run["plan_of"])
         if run.get("fallback_from"):
-            text += t("notif.quota_still_out", executor=e(run["fallback_from"]))
+            key = ("notif.preflight_still_out"
+                   if preflight_failed(conn, run["fallback_from"], run.get("runner_id") or PRIMARY_RUNNER)
+                   else "notif.quota_still_out")
+            text += t(key, executor=e(run["fallback_from"]))
         if repairing and run.get("feedback"):
             text += t("notif.to_fix", feedback=feedback_line(json.loads(run["feedback"])))
     elif status == "cancelled":
@@ -1115,7 +1203,10 @@ def notification(conn: sqlite3.Connection, run: dict) -> str | None:
         if run.get("parent_run_id"):
             text += t("notif.restarted_from", parent=run["parent_run_id"])
         elif run.get("fallback_from"):
-            text += t("notif.done_by_counterpart", executor=e(run["fallback_from"]))
+            key = ("notif.done_by_counterpart_unavailable"
+                   if preflight_failed(conn, run["fallback_from"], run.get("runner_id") or PRIMARY_RUNNER)
+                   else "notif.done_by_counterpart")
+            text += t(key, executor=e(run["fallback_from"]))
         if subs:
             text += t("notif.merge_order")
     else:

@@ -1145,3 +1145,83 @@ def test_plan_runs_never_record_or_receive_permission_denials(server):
     say(url, "approva 1", 3)
     exec_job = post(f"{url}/runner/claim", {}, token="rt")["run"]
     assert exec_job["kind"] == "agent" and "denied_tools" not in exec_job
+
+
+def test_preflight_failure_avoids_executor_and_sends_one_notice(server):
+    app, notifier, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1", 2)
+    before = len(notifier.sent)
+
+    # Primo preflight fallito con potenziale segreto nell'errore: avvisa UNA volta (con segreto mascherato)
+    res = post(f"{url}/runner/preflight", {"results": [
+        {"executor": "claude-sonnet", "ok": False, "error": "login expired token sk-1234567890abcdef1234567890"},
+        {"executor": "antigravity", "ok": True},
+    ]}, token="rt")
+    assert res == {"ok": True, "notified": 1}
+    assert len(notifier.sent) == before + 1
+    assert "claude-sonnet" in notifier.sent[-1] and "sk-1234567890" not in notifier.sent[-1]
+
+    # Secondo preflight mentre è ancora rotto (anche con testo diverso): NESSUN secondo avviso
+    res2 = post(f"{url}/runner/preflight", {"results": [
+        {"executor": "claude-sonnet", "ok": False, "error": "login expired req=999"},
+        {"executor": "antigravity", "ok": True},
+    ]}, token="rt")
+    assert res2 == {"ok": True, "notified": 0}
+    assert len(notifier.sent) == before + 1
+
+    # Il run evita claude-sonnet e parte con il fallback antigravity, senza sporcare rate_limit_hits
+    job = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert (job["executor"]["name"], job["fallback_from"]) == ("antigravity", "claude-sonnet")
+    assert "non disponibile" in notifier.sent[-1]
+    row = app.conn.execute("SELECT rate_limit_hits FROM runs WHERE id = ?", (job["run_id"],)).fetchone()
+    assert row["rate_limit_hits"] == 0
+
+    # Quando claude-sonnet supera il preflight torna disponibile
+    post(f"{url}/runner/preflight", {"results": [
+        {"executor": "claude-sonnet", "ok": True},
+        {"executor": "antigravity", "ok": True},
+    ]}, token="rt")
+    assert runs.preflight_failed(app.conn, "claude-sonnet") is None
+
+
+def test_preflight_all_fallbacks_failed_keeps_original_executor(server):
+    app, _, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1", 2)
+    post(f"{url}/runner/preflight", {"results": [
+        {"executor": "claude-sonnet", "ok": False, "error": "bad auth"},
+        {"executor": "antigravity", "ok": False, "error": "model retired"},
+    ]}, token="rt")
+    job = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert job["executor"]["name"] == "claude-sonnet" and "fallback_from" not in job
+
+
+def test_preflight_scoped_per_runner_and_ttl_and_replacement(server):
+    app, _, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1", 2)
+    # Fallimento solo sul VPS: il Mac continua a usare claude-sonnet, waiting() usa il target
+    post(f"{url}/runner/preflight", {"runner_id": "vps", "results": [
+        {"executor": "claude-sonnet", "ok": False, "error": "no binary"},
+    ]}, token="rt")
+    assert runs.preflight_failed(app.conn, "claude-sonnet", "vps") == "no binary"
+    assert runs.preflight_failed(app.conn, "claude-sonnet", "mac") is None
+    job_mac = runs.claim(app.conn, app.cfg, runner_id="mac")
+    assert job_mac["executor"]["name"] == "claude-sonnet"
+
+    # Voci scadute (> PREFLIGHT_TTL_HOURS) non bloccano più
+    stale = {"updated_at": "2020-01-01T00:00:00+00:00",
+             "failed": {"claude-sonnet": {"error": "old", "at": "2020-01-01T00:00:00+00:00"}}}
+    app.conn.execute("UPDATE state SET value = ? WHERE key = 'preflight:vps'", (json.dumps(stale),))
+    assert runs.preflight_failed(app.conn, "claude-sonnet", "vps") is None
+
+    # Rimozione di un esecutore dall'elenco sostituisce l'intero set
+    post(f"{url}/runner/preflight", {"runner_id": "vps", "results": [
+        {"executor": "antigravity", "ok": False, "error": "agy missing"},
+    ]}, token="rt")
+    post(f"{url}/runner/preflight", {"runner_id": "vps", "results": []}, token="rt")
+    assert runs.preflight_failed(app.conn, "antigravity", "vps") is None

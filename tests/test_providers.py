@@ -427,3 +427,25 @@ def test_permission_denials_extraction_and_masking(tmp_path, monkeypatch):
     assert agy.permission_denials(agy_out) == ["run_command: rm -rf /tmp/foo"]
     assert agy.permission_denials(json.dumps({"response": "Ok"})) == []
     assert CopilotProvider().permission_denials("{}") == []
+
+
+def test_provider_probe_commands_and_parsing():
+    from pathlib import Path
+    fixtures = Path(__file__).resolve().parent / "fixtures" / "providers"
+    claude = providers.get("claude")
+    cmd = claude.build_probe_cmd("sonnet", "ping")
+    assert cmd[:4] == ["claude", "-p", "ping", "--model"] and "sonnet" in cmd
+    assert "--no-session-persistence" in cmd and "--tools" in cmd
+    assert claude.parse_probe(0, (fixtures / "claude" / "json_output.json").read_text(), "") is None
+    assert "login expired" in claude.parse_probe(
+        1, json.dumps({"is_error": True, "subtype": "error", "result": "login expired"}), "")
+    assert "usage limit" in claude.parse_probe(
+        0, json.dumps({"is_error": False, "result": "Claude AI usage limit reached"}), "")
+
+    agy = providers.get("agy")
+    acmd = agy.build_probe_cmd("gemini-3.8-flash-high", "ping")
+    assert acmd[:4] == ["agy", "-p", "ping", "--model"] and "--mode" in acmd and "--sandbox" in acmd
+    assert agy.parse_probe(0, (fixtures / "agy" / "json_output.json").read_text(), "") is None
+    assert "model retired" in agy.parse_probe(3, 'AGY_ERROR: {"error":"model retired"}', "")
+    assert agy.parse_version("1.5.27\n") == "1.5.27"
+    assert agy.parse_version("GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check.\n") == "GitHub Copilot CLI 1.0.120."

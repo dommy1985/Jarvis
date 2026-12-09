@@ -189,3 +189,24 @@ class AgyProvider(Provider):
         """Bucket a zero per il gruppo del modello (gemini-* per Gemini, 3p-* per Claude/GPT via agy)."""
         prefix = "gemini-" if model.startswith("gemini") else "3p-"
         return [b for b in buckets if b["bucket"].startswith(prefix) and (b["remaining_fraction"] or 0) <= 0]
+
+    def build_probe_cmd(self, model: str, prompt: str = "ping") -> list[str]:
+        return ["agy", "-p", prompt, "--model", model, "--mode", "plan", "--sandbox",
+                "--output-format", "json", "--print-timeout", "60s"]
+
+    def parse_probe(self, code: int, stdout: str, stderr: str) -> str | None:
+        if code == 124:
+            return t("prov.agent_timeout")
+        combined = stdout + ("\n" + stderr if stderr else "")
+        if error := _error_line(combined):
+            return f"agy: {error[:300]}"
+        data = last_result(stdout)
+        if data is None:
+            return f"agy exit {code}: {tail(stderr or stdout, 5)[-300:]}"
+        if data.get("is_error"):
+            return f"agy: {data.get('subtype')}: {str(data.get('result') or '')[-300:]}"
+        if data.get("status") and data.get("status") != "SUCCESS":
+            return f"agy: {data.get('status')}: {str(data.get('response') or '')[-300:]}"
+        if code != 0:
+            return f"agy exit {code}: {tail(stderr or stdout, 5)[-300:]}"
+        return None
