@@ -77,9 +77,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = planner.briefing(self.app.conn, date)
                 weekly = (outcomes.executor_stats(self.app.conn, days=7, as_of=date, tz=self.app.cfg.tz, by_model=False)
                           if result else [])
+                spend = runs.yesterday_spend(self.app.conn, self.app.cfg, date) if result else 0.0
             if result is None:
                 return self._send(404, {"error": t("api.no_briefing", date=date)})
-            return self._send(200, {**result, "text": briefing.render(result, weekly_stats=weekly)})
+            extra = {"yesterday_spend": round(spend, 6)} if spend > 0 else {}
+            return self._send(200, {**result, **extra, "text": briefing.render(result, weekly_stats=weekly, yesterday_spend=spend)})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -725,7 +727,8 @@ class App:
         self.conn = db.connect(db_path)
         self.token = token
         # runner: stub dei test per planner e comandi; altrimenti il provider di ogni esecutore configurato
-        self.runner = runner or planner.runner_for(cfg, "planner")
+        self._default_runner = None if runner else planner.runner_for(cfg, "planner")
+        self.runner = runner or self._default_runner
         self.commands_runner = runner or (planner.runner_for(cfg, "commands") if cfg.commands else None)
         self.lock = threading.Lock()  # una sola connessione SQLite condivisa
         self.plan_lock = threading.Lock()  # un solo planner alla volta
@@ -841,7 +844,8 @@ class App:
             raise planner.BriefingLocked(t("planner.err.busy"))
         try:
             # La chiamata a claude dura decine di secondi: il lock del DB resta libero per l'ingest.
-            planner.plan(LockedConnection(self), self.cfg, date, hours, force=force, runner=self.runner, focus=focus)
+            custom_runner = None if self.runner is self._default_runner else self.runner
+            planner.plan(LockedConnection(self), self.cfg, date, hours, force=force, runner=custom_runner, focus=focus)
         except planner.PlannerError as e:
             if not isinstance(e, planner.BriefingLocked):
                 log.error("planner: %s", e)
@@ -856,7 +860,8 @@ class App:
     def render_briefing(self, result: dict, *, notes: bool = True) -> str:
         with self.lock:
             weekly = outcomes.executor_stats(self.conn, days=7, as_of=result["date"], tz=self.cfg.tz, by_model=False)
-        return briefing.render(result, self.notes() if notes else (), weekly_stats=weekly)
+            spend = runs.yesterday_spend(self.conn, self.cfg, result["date"])
+        return briefing.render(result, self.notes() if notes else (), weekly_stats=weekly, yesterday_spend=spend)
 
     def message(self, text: str, reply_to: int | None = None) -> dict:
         tg = self.telegram or {}

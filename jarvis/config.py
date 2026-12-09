@@ -22,6 +22,7 @@ RUNNER_DEFAULTS = {
 
 DEFAULT_OWNER_NAME = "Owner"
 DEFAULT_INGEST_HOURS = (7, 20)  # primo e ultimo giro del cron di ingest (ora locale): "0 7-20 * * *"
+BUDGET_KINDS = ("plan", "realign", "review", "execute")
 
 CLASSIFIER_DEFAULTS = {
     "model": "jev-1.14.0",
@@ -124,6 +125,17 @@ class Config:
     @property
     def outcomes(self) -> dict:
         return {"check_minutes": 10, **(self.raw.get("outcomes") or {})}
+
+    @property
+    def budget(self) -> dict:
+        raw = self.raw.get("budget") or {}
+        cap = raw.get("daily_cap_usd")
+        per_kind = {k: float(v) for k, v in (raw.get("max_budget_usd") or {}).items() if v is not None}
+        return {
+            "daily_cap_usd": float(cap) if cap is not None else None,
+            "cheaper_executor": raw.get("cheaper_executor"),
+            "max_budget_usd": per_kind,
+        }
 
     @property
     def classifier(self) -> dict | None:
@@ -263,6 +275,8 @@ def load(path: str | Path) -> Config:
         raise ConfigError(t("config.err.agent_idle"))
     if raw.get("classifier") is not None:
         _validate_classifier(raw["classifier"])
+    if raw.get("budget") is not None:
+        _validate_budget(raw["budget"], raw["executors"])
     for name, p in raw["projects"].items():
         if p.get("target", "mac") not in ("mac", "vps", "auto"):
             raise ConfigError(t("config.err.target", name=name, target=p["target"]))
@@ -307,3 +321,27 @@ def _validate_classifier(raw: object) -> None:
             val = pr_fb.get(field)
             if val is not None and (not _is_number(val) or not 0.0 <= float(val) <= 1.0):
                 raise ConfigError(t("config.err.classifier_threshold", field=field))
+
+
+def _validate_budget(raw: object, executors: dict) -> None:
+    if not isinstance(raw, dict):
+        raise ConfigError(t("config.err.budget_section"))
+    cap = raw.get("daily_cap_usd")
+    if cap is not None and (not _is_number(cap) or cap <= 0):
+        raise ConfigError(t("config.err.budget_daily_cap"))
+    cheaper = raw.get("cheaper_executor")
+    if cheaper is not None:
+        if (not isinstance(cheaper, str) or cheaper not in executors or executors[cheaper].get("human")
+                or not providers.can(executors[cheaper].get("cli"), "execute")):
+            raise ConfigError(t("config.err.budget_cheaper_executor", executor=cheaper))
+    if cap is not None and not cheaper:
+        raise ConfigError(t("config.err.budget_cheaper_required"))
+    per_kind = raw.get("max_budget_usd")
+    if per_kind is not None:
+        if not isinstance(per_kind, dict):
+            raise ConfigError(t("config.err.budget_max_section"))
+        for kind, val in per_kind.items():
+            if kind not in BUDGET_KINDS:
+                raise ConfigError(t("config.err.budget_kind", kind=kind, available=", ".join(BUDGET_KINDS)))
+            if val is not None and (not _is_number(val) or val <= 0):
+                raise ConfigError(t("config.err.budget_amount", kind=kind))

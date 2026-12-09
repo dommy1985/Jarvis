@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 
 from jarvis.i18n import t
 
-CAPABILITIES = ("execute", "plan_structured", "review", "quota", "concurrent", "inbox_hook", "streams_output")
+CAPABILITIES = ("execute", "plan_structured", "review", "quota", "concurrent", "inbox_hook", "streams_output", "cost", "max_budget")
 # concurrent: più sessioni insieme; inbox_hook: un comando dopo ogni strumento può aggiungere contesto (mailbox);
 # streams_output: execute e plan emettono righe su stdout mentre lavorano (abilita il watchdog di inattività)
 QUOTA = re.compile(r"usage limit|rate.?limit|quota|RESOURCE_EXHAUSTED|\b429\b|limit reached|hit your .{0,20}limit",
@@ -115,6 +115,14 @@ class Provider(ABC):
         """Capability "inbox_hook": argomenti da aggiungere al comando dell'esecutore perché `command` giri dopo
         ogni strumento e il suo output entri nel contesto dell'agente. Senza la capability: niente."""
         return []
+
+    def budget_args(self, max_budget_usd: float | None) -> list[str]:
+        """Capability "max_budget": flag CLI per limitare la spesa della singola chiamata. Senza: niente."""
+        return []
+
+    def parse_cost(self, output: str) -> dict | None:
+        """Capability "cost": estrae {"cost_usd", "input_tokens", "output_tokens"} dall'output CLI, o None."""
+        return None
 
     def event_lines(self, event: dict, root: str | None = None) -> list[str]:
         """Righe di log dal vivo per un evento stream-json dell'agente."""

@@ -56,7 +56,7 @@ def claude_reset(text: str, now: datetime | None = None) -> str | None:
 class ClaudeProvider(Provider):
     name = "claude"
     binary = "claude"
-    capabilities = frozenset({"execute", "plan_structured", "review", "concurrent", "inbox_hook", "streams_output"})  # niente "quota": Claude non espone le quote
+    capabilities = frozenset({"execute", "plan_structured", "review", "concurrent", "inbox_hook", "streams_output", "cost", "max_budget"})  # niente "quota": Claude non espone le quote
     uses_task_suffix = True
 
     def build_exec_cmd(self, executor: dict, prompt: str, *, commands: Sequence[str | None],
@@ -73,6 +73,32 @@ class ClaudeProvider(Provider):
         # hook PostToolUse da --settings (caricato a parte da --setting-sources): output JSON con additionalContext
         return ["--settings", json.dumps({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [
             {"type": "command", "command": command, "timeout": 10}]}]}})]
+
+    def budget_args(self, max_budget_usd: float | None) -> list[str]:
+        if max_budget_usd is None or isinstance(max_budget_usd, bool) or max_budget_usd <= 0:
+            return []
+        return ["--max-budget-usd", f"{float(max_budget_usd):g}"]
+
+    def parse_cost(self, output: str) -> dict | None:
+        data = last_result(output)
+        if not isinstance(data, dict):
+            return None
+        raw_cost = data.get("total_cost_usd")
+        cost_usd = float(raw_cost) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) else None
+        usage = data.get("usage")
+        input_tokens, output_tokens = None, None
+        if isinstance(usage, dict):
+            in_keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            in_vals = [usage[k] for k in in_keys
+                       if isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)]
+            if in_vals:
+                input_tokens = int(sum(in_vals))
+            out_val = usage.get("output_tokens")
+            if isinstance(out_val, (int, float)) and not isinstance(out_val, bool):
+                output_tokens = int(out_val)
+        if cost_usd is None and input_tokens is None and output_tokens is None:
+            return None
+        return {"cost_usd": cost_usd, "input_tokens": input_tokens, "output_tokens": output_tokens}
 
     def build_plan_cmd(self, executor: dict, prompt: str, *, timeout_minutes: int) -> list[str]:
         return ["claude", "-p", prompt, "--model", executor["model"], "--output-format", "stream-json", "--verbose",
@@ -114,6 +140,8 @@ class ClaudeProvider(Provider):
             return "", t("prov.agent_unreadable", code=code, tail=tail(output, 5)), bool(QUOTA.search(output))
         summary = str(data.get("result") or "")
         if data.get("is_error"):
+            if data.get("subtype") == "error_max_budget_usd":
+                return summary, t("prov.budget_exceeded", detail=summary[-300:] or data["subtype"]), False
             return summary, f"claude: {data.get('subtype')}: {summary[-300:]}", bool(QUOTA.search(summary))
         if len(summary) < 400 and CLAUDE_LIMIT.search(summary):
             return summary, f"claude: {summary.strip()[:300]}", True
@@ -134,6 +162,8 @@ class ClaudeProvider(Provider):
             return None, t("prov.reviewer_unreadable", code=code, tail=tail(output, 3)), bool(QUOTA.search(output))
         if data.get("is_error"):
             text = str(data.get("result") or "")
+            if data.get("subtype") == "error_max_budget_usd":
+                return None, t("prov.budget_exceeded", detail=text[-300:] or data["subtype"]), False
             return None, f"claude: {data.get('subtype')}: {text[-300:]}", bool(QUOTA.search(text))
         review = data.get("structured_output")
         if not isinstance(review, dict) or not isinstance(review.get("issues"), list):

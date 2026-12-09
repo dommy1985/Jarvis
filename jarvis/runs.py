@@ -8,10 +8,12 @@ import functools
 import html
 import json
 import logging
+import math
 import re
 import secrets
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date as Date
+from datetime import datetime, time, timedelta, timezone
 
 from jarvis import checks, plantext, providers
 from jarvis.briefing import short_ref
@@ -784,6 +786,8 @@ def claim(conn: sqlite3.Connection, cfg: Config, runner_id: str = PRIMARY_RUNNER
         "owner": cfg.owner_name,
         "locale": get_locale(),  # il runner scrive prompt, PR e messaggi d'errore in questa lingua
     }
+    if cfg.budget["max_budget_usd"]:
+        job["budget"] = cfg.budget["max_budget_usd"]
     if row["owner_note"]:
         job["user_note"] = row["owner_note"]
     if stacked:
@@ -1053,6 +1057,17 @@ def update(conn: sqlite3.Connection, run_id: int, payload: dict, cfg: Config | N
         fields["review_rounds"] = int(payload["review"].get("rounds") or 0)
     if payload.get("rate_limited"):
         fields["rate_limit_hits"] = run["rate_limit_hits"] + 1
+    if payload.get("cost_usd") is not None:
+        raw_cost = payload["cost_usd"]
+        if not isinstance(raw_cost, (int, float)) or isinstance(raw_cost, bool) or not math.isfinite(raw_cost) or raw_cost < 0:
+            raise RunError(t("runs.err.bad_cost", field="cost_usd"))
+        fields["cost_usd"] = float(raw_cost)
+    for key in ("input_tokens", "output_tokens"):
+        if payload.get(key) is not None:
+            raw_tok = payload[key]
+            if type(raw_tok) is not int or raw_tok < 0:
+                raise RunError(t("runs.err.bad_cost", field=key))
+            fields[key] = raw_tok
     for q in payload.get("quota") or []:
         conn.execute(
             """INSERT INTO quota_events (cli, bucket, kind, remaining_fraction, reset_at, run_id, observed_at)
@@ -1309,3 +1324,35 @@ def status_text(conn: sqlite3.Connection, runner_seen: str | None, cfg: Config |
     if any(r["status"] in ("queued", "running") for r in rows) and (offline := runner_offline(runner_seen)):
         lines.append(offline)
     return "\n".join(lines)
+
+
+def daily_spend(conn: sqlite3.Connection, date: str, tz=timezone.utc) -> float:
+    """Spesa totale (USD) dei run del giorno `date` (YYYY-MM-DD nel fuso `tz`)."""
+    day = Date.fromisoformat(date)
+    start = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc)
+    pad_lo = (start - timedelta(days=1)).isoformat(timespec="seconds")
+    pad_hi = (end + timedelta(days=1)).isoformat(timespec="seconds")
+    rows = conn.execute(
+        """SELECT cost_usd, COALESCE(finished_at, started_at, queued_at) AS at FROM runs
+           WHERE cost_usd IS NOT NULL AND COALESCE(finished_at, started_at, queued_at) >= ?
+             AND COALESCE(finished_at, started_at, queued_at) <= ?""",
+        (pad_lo, pad_hi),
+    ).fetchall()
+    total = 0.0
+    for r in rows:
+        try:
+            dt = datetime.fromisoformat(r["at"])
+        except (TypeError, ValueError):
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if start <= dt < end:
+            total += float(r["cost_usd"])
+    return total
+
+
+def yesterday_spend(conn: sqlite3.Connection, cfg: Config, date: str) -> float:
+    """Spesa totale (USD) del giorno precedente a `date` nel fuso configurato `cfg.tz`."""
+    yesterday = (Date.fromisoformat(date) - timedelta(days=1)).isoformat()
+    return daily_spend(conn, yesterday, cfg.tz)

@@ -7,6 +7,7 @@ Upgrade order when a release touches the server–runner contract: server first,
 ## [Unreleased]
 
 ### Added
+- **Cost tracking and budget caps per run kind** (#18). Added `cost` and `max_budget` provider capabilities (`claude` parses `total_cost_usd`/tokens and enforces `--max-budget-usd`; subscription CLIs without them are skipped), `runs` cost/token columns (`0018_run_cost.sql`), optional `budget:` config (`max_budget_usd` per kind `execute`/`plan`/`review`/`realign`, plus `daily_cap_usd` + `cheaper_executor` planner step-down), and yesterday's spend line in the briefing when `> 0`.
 - **Remember permission denials across attempts** (#21). The runner extracts denied tool calls (`permission_denials` from Claude `stream-json` `result`, `denied_actions` from `agy`) at the end of execution/repair runs and sends them via `permission_denials` on `/runner/update`. The server masks and stores them at the tail of `run_log` (no DB migration) and passes them via `denied_tools` on `/runner/claim` for `go N`, `repair`, and `fallback` (excluding read-only `plan` and `review` runs, and resetting after an approved merged PR), adding a localized note to the prompt so the agent does not retry the refused commands.
 
 ### Security

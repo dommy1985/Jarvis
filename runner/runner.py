@@ -648,6 +648,47 @@ def mailbox_hook_command() -> str:
     return f"{shlex.quote(str(BIN / 'jarvis-msg'))} inbox --hook"
 
 
+def budget_for(job: dict, kind: str) -> float | None:
+    """Budget massimo (USD) per `kind` (execute, plan, review, realign), None se assente."""
+    val = (job.get("budget") or {}).get(kind)
+    if val is None and kind in ("plan", "review"):
+        val = (job.get(kind) or {}).get("max_budget_usd")
+    return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0 else None
+
+
+class CostTracker:
+    """Somma costo e token riportati dai provider con capability `cost` durante un run."""
+
+    def __init__(self):
+        self.cost_usd: float | None = None
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+
+    def add(self, cli: str, output: str) -> None:
+        provider = providers.get(cli)
+        if provider is None or "cost" not in provider.capabilities:
+            return
+        parsed = provider.parse_cost(output)
+        if not parsed:
+            return
+        if parsed.get("cost_usd") is not None:
+            self.cost_usd = (self.cost_usd or 0.0) + float(parsed["cost_usd"])
+        if parsed.get("input_tokens") is not None:
+            self.input_tokens = (self.input_tokens or 0) + int(parsed["input_tokens"])
+        if parsed.get("output_tokens") is not None:
+            self.output_tokens = (self.output_tokens or 0) + int(parsed["output_tokens"])
+
+    def fields(self) -> dict:
+        out = {}
+        if self.cost_usd is not None:
+            out["cost_usd"] = round(self.cost_usd, 6)
+        if self.input_tokens is not None:
+            out["input_tokens"] = self.input_tokens
+        if self.output_tokens is not None:
+            out["output_tokens"] = self.output_tokens
+        return out
+
+
 def agent_command(job: dict, prompt: str) -> list[str]:
     executor, project, limits = job["executor"], job["project"], job["limits"]
     if provider := providers.get(executor["cli"]):
@@ -659,6 +700,8 @@ def agent_command(job: dict, prompt: str) -> list[str]:
                       "jarvis-msg" if job.get("mailbox") else None])
         if job.get("mailbox") and "inbox_hook" in provider.capabilities:
             cmd += provider.inbox_hook_args(mailbox_hook_command())
+        if (budget := budget_for(job, "execute")) is not None and "max_budget" in provider.capabilities:
+            cmd += provider.budget_args(budget)
         return cmd
     raise StepError("agent", tr("runner.unknown_cli", cli=executor["cli"]))
 
@@ -791,10 +834,13 @@ def failed_tests(root: Path, since: float, limit: int = 10) -> list[str]:
             break
     return found[:limit]
 
-def review_command(reviewer: dict, prompt: str, minutes: int) -> list[str]:
+def review_command(reviewer: dict, prompt: str, minutes: int, max_budget_usd: float | None = None) -> list[str]:
     """Revisore in sola lettura (come, lo decide il provider)."""
     if provider := providers.get(reviewer["cli"]):
-        return provider.build_review_cmd(reviewer, prompt, schema=REVIEW_SCHEMA, timeout_minutes=minutes)
+        cmd = provider.build_review_cmd(reviewer, prompt, schema=REVIEW_SCHEMA, timeout_minutes=minutes)
+        if max_budget_usd is not None and "max_budget" in provider.capabilities:
+            cmd += provider.budget_args(max_budget_usd)
+        return cmd
     raise StepError("review", tr("runner.unknown_cli", cli=reviewer["cli"]))
 
 
@@ -1043,13 +1089,14 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
     submodules = job.get("submodules") or []
     quota: list[dict] = []  # eventi per la tabella quota_events di jarvis
     new_denials: list[str] = []  # comandi/tool negati in questo run (salvati in run_log su jarvis)
+    costs = CostTracker()
     feed = LogFeed(api, run_id, Path(limits["worktrees"]).expanduser() / f"{project['name']}-{run_id}")
 
     def finish(**fields) -> None:
         """Aggiornamento finale: porta con sé le ultime righe di log (dopo, jarvis non le accetta più)."""
         if new_denials and "permission_denials" not in fields:
             fields["permission_denials"] = new_denials
-        api.update(run_id, log=feed.take(), **fields)
+        api.update(run_id, log=feed.take(), **costs.fields(), **fields)
 
     def stop_requested() -> bool:
         return SHUTDOWN.is_set() or api.heartbeat(run_id)
@@ -1095,6 +1142,7 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
                                   idle_timeout=idle_s)
             if code == 130:
                 raise Cancelled()
+            costs.add(cli, out)
             save_output(run_id, what, out)
             for item in permission_denials(cli, out, root=str(wt)):
                 if item not in new_denials:
@@ -1165,10 +1213,11 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
         before = [worktree_state(path) for path, _ in paths]
         for attempt in (1, 2):
             minutes = int(job.get("review", {}).get("timeout_minutes", 15))
-            code, out = run_agent(review_command(reviewer, prompt, minutes), wt, minutes * 60 + 30, agent_env(),
-                                  check=stop_requested)
+            code, out = run_agent(review_command(reviewer, prompt, minutes, max_budget_usd=budget_for(job, "review")),
+                                  wt, minutes * 60 + 30, agent_env(), check=stop_requested)
             if code == 130:
                 raise Cancelled()
+            costs.add(reviewer["cli"], out)
             save_output(run_id, f"review-{attempt}", out)
             for (path, names), state in zip(paths, before):
                 if worktree_state(path) != state:
@@ -1411,7 +1460,10 @@ def plan_command(job: dict, prompt: str) -> list[str]:
     """Agente in sola lettura che scrive il piano (come, lo decide il provider)."""
     executor, minutes = job["executor"], int(job["plan"]["timeout_minutes"])
     if provider := providers.get(executor["cli"]):
-        return provider.build_plan_cmd(executor, prompt, timeout_minutes=minutes)
+        cmd = provider.build_plan_cmd(executor, prompt, timeout_minutes=minutes)
+        if (budget := budget_for(job, "plan")) is not None and "max_budget" in provider.capabilities:
+            cmd += provider.budget_args(budget)
+        return cmd
     raise StepError("agent", tr("runner.unknown_cli", cli=executor["cli"]))
 
 
@@ -1444,6 +1496,7 @@ def execute_plan(job: dict, api: Api, run_agent=sh_stream, usage=None) -> None:
     wt = Path(limits["worktrees"]).expanduser() / f"{project['name']}-{run_id}"
     feed = LogFeed(api, run_id, wt)
     quota: list[dict] = []
+    costs = CostTracker()
     cli, minutes = job["executor"]["cli"], int(job["plan"]["timeout_minutes"])
     step = "worktree"
 
@@ -1451,7 +1504,7 @@ def execute_plan(job: dict, api: Api, run_agent=sh_stream, usage=None) -> None:
         return SHUTDOWN.is_set() or api.heartbeat(run_id)
 
     def finish(**fields) -> None:
-        api.update(run_id, log=feed.take(), **fields)
+        api.update(run_id, log=feed.take(), **costs.fields(), **fields)
 
     try:
         git(repo, "fetch", "origin", "--prune", step=step)
@@ -1497,6 +1550,7 @@ def execute_plan(job: dict, api: Api, run_agent=sh_stream, usage=None) -> None:
                               check=stop_requested, on_line=feed.events(cli), idle_timeout=idle_s)
         if code == 130:
             raise Cancelled()
+        costs.add(cli, out)
         save_output(run_id, "plan", out)
         plan, error, rate_limited = parse_agent(cli, code, out, step=step, idle_minutes=idle_min)
         if rate_limited:
