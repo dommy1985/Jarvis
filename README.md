@@ -6,9 +6,10 @@ Jarvis is a small self-hosted assistant for developers who juggle many tasks and
 
 Every morning it collects your open tasks (GitHub issues, optionally Jira), asks a model to propose **what to do today and who should do it**, and posts the briefing in a Telegram topic. You answer in plain commands (`ok`, `2 haiku`, `3 skip`, `hours 4`). Approved tasks are queued for a **runner** on your machine that creates a git worktree, runs the chosen coding agent (Claude Code, Antigravity, GitHub Copilot CLI), builds and tests, gets a cross-review from a different model family, and opens a **draft PR**. Nothing is pushed to your main branch and nothing runs without your approval.
 
-- **Provider-agnostic.** Each CLI sits behind a small adapter (`jarvis/providers/`). Ordered fallbacks move a run to the next provider when one is out of quota or not installed. Adding a provider is one file (see [CONTRIBUTING](CONTRIBUTING.md)).
-- **Uses the CLIs' own subscriptions.** No API keys are collected or proxied; Jarvis only starts the official CLIs you already logged into.
+- **Provider-agnostic.** Each CLI sits behind a small adapter (`jarvis/providers/`). Startup preflight avoids broken models/logins, and ordered fallbacks move a run to the next provider when one is out of quota or not installed. Adding a provider is one file (see [CONTRIBUTING](CONTRIBUTING.md)).
+- **Uses the CLIs' own subscriptions.** No API keys are required for coding agents; Jarvis only starts the official CLIs you already logged into (optional pay-per-use `TYPESAFE_API_KEY` unlocks an off-by-default PR feedback classifier).
 - **Plan first, if you want.** `go 4 plan` makes the agent write a read-only plan you approve, revise or discard before any code changes.
+- **Built for unattended reliability.** Hang watchdog kills silent stalled agents, denied tool calls carry forward as hints on retries, optional cost/budget caps keep spend bounded, parallel runs share an isolated mailbox while stacked PRs follow planner dependencies, and SQLite snapshots protect every pending migration.
 - **Small.** Python 3.12, SQLite, one dependency (`pyyaml`), a stdlib HTTP server. Ingest and the morning schedule run in n8n.
 
 ## How it fits together
@@ -74,6 +75,8 @@ The installer copies `JARVIS_RUNNER_TOKEN` from the server's `.env` over SSH (it
 | `planner`, `commands` | which executor writes the briefing / interprets GitHub commands (any registered provider) |
 | `executors`, `routing` | named executors (`cli`, `model`, `family`) and which one gets which task type |
 | `fallbacks` | ordered fallback per executor or family; also picks the cross-reviewer |
+| `budget` | optional per-run-kind `max_budget_usd` and daily cap step-down (`daily_cap_usd`, `cheaper_executor`) |
+| `classifier` | optional PR-feedback noise/suspicious-comment classifier (`typesafe_jev`, opt-in per project) |
 | `projects` | repo path, build/test commands, sources (GitHub repos, Jira projects), submodules, per-project overrides |
 
 Project-specific coding rules stay in each repo (`AGENTS.md` / `CLAUDE.md`); Jarvis only needs paths and commands.
@@ -82,7 +85,7 @@ Project-specific coding rules stay in each repo (`AGENTS.md` / `CLAUDE.md`); Jar
 
 - Agents never push: the runner pushes only `agent/<id>` branches and opens draft PRs, and it refuses commits that contain files that look like secrets.
 - Only tasks you created, or labelled `jarvis` (configurable), enter the queue, so a malicious ticket cannot enqueue itself.
-- GitHub writes from Telegram require a preview and your `yes`, and only touch repos listed in `projects.yaml`.
+- GitHub writes from Telegram require a preview and your `yes`, and only touch repos listed in `projects.yaml`. Hidden Unicode (bidi controls and tag characters) is rejected in command and plan previews.
 - Jira descriptions, and the descriptions of projects with `redact_description: true`, never reach the planner model.
 - Secrets live in `.env` and the runner's `runner.env`; the repo contains none.
 
