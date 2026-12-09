@@ -14,6 +14,7 @@ RUNNER_DEFAULTS = {
     "worktrees": "~/.jarvis/worktrees",
     "setup_timeout_minutes": 30,
     "agent_timeout_minutes": 60,
+    "agent_idle_minutes": 20,  # 0 disattiva il watchdog di inattività (solo stream-json)
     "test_timeout_minutes": 45,
     "stale_hours": 3,  # run senza notizie dal runner oltre questo limite: fallito
     "max_parallel": 1,  # run eseguiti insieme dal runner (vedi runs.can_start)
@@ -257,6 +258,9 @@ def load(path: str | Path) -> Config:
     failover = (raw.get("runner") or {}).get("failover_after_minutes")
     if failover is not None and (not isinstance(failover, (int, float)) or isinstance(failover, bool) or failover <= 0):
         raise ConfigError(t("config.err.failover"))
+    idle = (raw.get("runner") or {}).get("agent_idle_minutes")
+    if idle is not None and (not _is_number(idle) or idle < 0):
+        raise ConfigError(t("config.err.agent_idle"))
     if raw.get("classifier") is not None:
         _validate_classifier(raw["classifier"])
     for name, p in raw["projects"].items():

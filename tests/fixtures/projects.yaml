@@ -42,6 +42,7 @@ runner:                     # fase 2: runner sul Mac (runner/), un task alla vol
   worktrees: ~/.jarvis/worktrees
   setup_timeout_minutes: 30
   agent_timeout_minutes: 60
+  agent_idle_minutes: 20    # ferma l'agente in streaming senza output per N min (0 disattiva; tenere sopra il comando più lento)
   test_timeout_minutes: 45  # build + test lanciati dal runner dopo l'agente
   stale_hours: 3            # run senza notizie dal runner oltre questo limite: fallito
 

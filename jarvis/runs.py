@@ -1248,6 +1248,11 @@ def notification(conn: sqlite3.Connection, run: dict) -> str | None:
             if run.get("summary"):  # l'agente si è fermato spiegando perché: è il risultato utile del run
                 summary = run["summary"] if len(run["summary"]) <= 3000 else run["summary"][:3000] + "…"
                 text += t("notif.agent_summary", summary=e(summary))
+            if not run["rate_limit_hits"] and run.get("kind", "agent") in ("agent", "plan") and run.get("briefing_item_id"):
+                item = conn.execute("SELECT position FROM briefing_items WHERE id = ?",
+                                    (run["briefing_item_id"],)).fetchone()
+                if item:
+                    text += "\n\n" + t("notif.failed_commands", pos=item["position"])
     conn.execute("UPDATE runs SET notified_status = ? WHERE id = ?", (status, run["id"]))
     return text
 

@@ -69,7 +69,7 @@ def job(repo, tmp_path, **project):
 
 
 def fake_agent(edit=True, result="Ho corretto il crash.", is_error=False):
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         assert env["GIT_CONFIG_VALUE_0"].endswith("hooks") and "GH_TOKEN" not in env
         assert cmd[0] == "claude" and "--permission-mode" in cmd and "<task>" in cmd[2] and "crasha" in cmd[2]
         assert (Path(cwd) / "local.properties").exists()  # file locale copiato
@@ -180,7 +180,7 @@ def test_secret_files_block_commit(repo, tmp_path):
     repo, _ = repo
     api = Api()
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         (Path(cwd) / ".env").write_text("TOKEN=x\n")
         return 0, json.dumps({"result": "ok", "is_error": False})
 
@@ -207,7 +207,7 @@ def test_transient_agent_error_is_retried(repo, tmp_path, monkeypatch):
     api, calls = Api(), []
     good = fake_agent()
 
-    def flaky(cmd, cwd, timeout, env, check=None, on_line=None):
+    def flaky(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         calls.append(1)
         if len(calls) == 1:
             return 3, 'AGY_ERROR: {"short_error": "request failed: read: operation timed out"}'
@@ -298,7 +298,7 @@ def test_cancel_during_agent(repo, tmp_path, monkeypatch):
     repo, _ = repo
     api = Api(cancel_after=1)  # il controllo dopo il setup passa, quello durante l'agente ferma
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         return (130, "[fermato da Telegram]") if check and check() else (0, "{}")
 
     runner.execute(job(repo, tmp_path), api, run_agent=agent, gh=fake_gh([]))
@@ -349,7 +349,7 @@ def test_submodule_change_opens_two_prs(tmp_path):
              submodules=[{"path": "framework", "project": "fw", "repo": "x/fw", "local_path": str(fw),
                           "test": "test -f lib.txt", "copy_files": ["local.properties"]}])
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         assert "`framework` è un submodule" in cmd[2] and "Il task è del submodule `framework`" in cmd[2]
         (Path(cwd) / "framework" / "lib.txt").write_text("v2\n")
         (Path(cwd) / "app.txt").write_text("v2\n")
@@ -431,7 +431,7 @@ def test_orphan_submodule_pin_moves_to_default_branch(tmp_path, branch_alive):
              submodules=[{"path": "framework", "project": "fw", "repo": "x/fw", "local_path": str(fw),
                           "test": "test -f lib.txt", "copy_files": []}])
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         (Path(cwd) / "framework" / "lib.txt").write_text("v3\n")
         return 0, json.dumps({"result": "Fix nel framework.", "is_error": False, "subtype": "success"})
 
@@ -480,7 +480,7 @@ def test_review_finds_problems_and_executor_fixes_once(repo, tmp_path):
     j.update(reviewer=AGY_REVIEWER, review={"fix_rounds": 1})
     prompts = []
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         prompts.append((cmd[0], cmd[2]))
         if cmd[0] == "agy":  # revisore: sola lettura, sandbox, review strutturata
             assert "--sandbox" in cmd and "--json-schema" in cmd and "accept-edits" not in cmd
@@ -514,7 +514,7 @@ def test_reviewer_edits_are_discarded_and_review_errors_do_not_block(repo, tmp_p
     j = job(repo, tmp_path)
     j.update(reviewer={"name": "claude-sonnet", "cli": "claude", "model": "sonnet", "family": "anthropic"})
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         if "--tools" in cmd:  # revisore Claude con i soli strumenti di lettura
             assert cmd[cmd.index("--tools") + 1] == "Read,Grep,Glob"
             (Path(cwd) / "app.txt").write_text("rovinato\n")
@@ -622,7 +622,7 @@ def test_failed_tests_trigger_fix_round_and_agy_retries_after_denied_command(rep
     j.update(reviewer=AGY_REVIEWER, review={"fix_rounds": 1})
     seen = []
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         seen.append(cmd[0])
         if cmd[0] == "agy":
             assert "co.acme.TaxiHomeViewModelTest.noTaxiFound: expected NoTaxiFound" in cmd[2]
@@ -652,7 +652,7 @@ def test_failed_tests_without_reviewer_still_get_a_fix(repo, tmp_path, monkeypat
     monkeypatch.setattr(runner, "LOGS", tmp_path / "logs")
     j = job(repo, tmp_path, test='test "$(cat app.txt)" = v3')
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         fixing = "<review>" in cmd[2]
         (Path(cwd) / "app.txt").write_text("v3\n" if fixing else "v2\n")
         return 0, json.dumps({"result": "Corretto." if fixing else "Fatto.", "is_error": False})
@@ -705,7 +705,7 @@ def test_repair_fixes_tests_on_the_existing_branches(tmp_path):
                           "test": 'test "$(cat lib.txt)" = v3', "copy_files": []}])
     seen = []
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         seen.append(cmd[0])
         if cmd[0] == "agy":
             assert "-v1" in cmd[2] and "+v3" in cmd[2]  # review di tutto il lavoro, dal commit di base
@@ -784,7 +784,7 @@ def test_repair_passes_pr_comments_and_ci_to_the_executor(repo, tmp_path):
                      "ci": [{"pr": pr, "name": "build", "conclusion": "failure", "summary": "lint"}]}})
     prompts = []
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         prompts.append(cmd[2])
         (Path(cwd) / "app.txt").write_text("v3\n")
         return 0, json.dumps({"result": "Messo v3.", "is_error": False})
@@ -896,7 +896,7 @@ def test_plan_run_is_read_only_and_returns_the_plan(repo, tmp_path):
     j = {**job(repo, tmp_path), **PLAN_JOB, "run_id": 21, "branch": "agent/21"}
     commands = []
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         commands.append(cmd)
         assert cmd[cmd.index("--tools") + 1] == "Read,Grep,Glob" and "--permission-mode" not in cmd
         assert "NON implementare" in cmd[2] and "crasha" in cmd[2] and "Fix crash" in cmd[2]
@@ -926,7 +926,7 @@ def test_plan_revision_prompt_and_agy_flags(repo, tmp_path):
                       "skip_permissions": True},
          "plan": {"timeout_minutes": 7, "previous": "VECCHIO PIANO", "note": "aggiungi il changelog"}}
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         assert cmd[0] == "agy" and cmd[cmd.index("--mode") + 1] == "plan" and "--sandbox" in cmd
         assert "--dangerously-skip-permissions" not in cmd and cmd[cmd.index("--print-timeout") + 1] == "7m"
         assert "VECCHIO PIANO" in cmd[2] and "aggiungi il changelog" in cmd[2]
@@ -948,7 +948,7 @@ def test_plan_failures_and_stop(repo, tmp_path):
     assert api.updates[-1]["status"] == "failed" and "nessun piano" in api.updates[-1]["error"]
     j["run_id"] = 24  # il fallimento lascia il worktree su disco: un altro run, un altro worktree
     api = Api(cancel_after=1)  # il controllo dopo il setup passa, quello durante l'agente ferma
-    runner.execute_plan(j, api, run_agent=lambda cmd, cwd, t, env, check=None, on_line=None:
+    runner.execute_plan(j, api, run_agent=lambda cmd, cwd, t, env, check=None, on_line=None, idle_timeout=None:
                         (130, "[fermato da Telegram]") if check and check() else (0, plan_stream("x")))
     assert api.updates[-1]["status"] == "cancelled"
     assert not (tmp_path / "wt" / "novainfo-24").exists()
@@ -960,7 +960,7 @@ def test_approved_plan_goes_into_the_agent_prompt_and_logs_reach_jarvis(repo, tm
     j["owner"] = "Alex"
     j["approved_plan"] = "1. Tocca app.txt\n2. Niente altro"
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         assert "Alex ha approvato questo piano" in cmd[2] and "1. Tocca app.txt" in cmd[2]
         on_line(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Edit", "input": {"file_path": str(Path(cwd) / "app.txt")}}]}}))
@@ -1202,7 +1202,7 @@ def test_shutdown_during_agent_fails_the_run_and_keeps_the_worktree(repo, tmp_pa
     monkeypatch.setattr(runner, "SHUTDOWN", __import__("threading").Event())
     api = Api()
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         runner.SHUTDOWN.set()
         return (130, "") if check and check() else (0, "{}")
 
@@ -1370,7 +1370,7 @@ def test_permission_denials_propagate_to_fix_round_and_not_from_plan_or_review(r
     j.update(reviewer={"name": "claude-sonnet", "cli": "claude", "model": "sonnet", "family": "anthropic"})
     prompts = []
 
-    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
         if "--tools" in cmd:  # revisore in sola lettura: eventuali denial qui non vengono salvati
             return 0, json.dumps({
                 "type": "result",
@@ -1536,3 +1536,118 @@ def test_preflight_api_handles_legacy_404(monkeypatch):
     monkeypatch.setattr(api, "_post", raise_404)
     assert api.executors() == []
     assert api.preflight([{"executor": "x", "ok": True}]) is None
+
+
+def test_sh_stream_idle_watchdog_kills_silent_and_keeps_chatty(tmp_path):
+    import os
+    import sys
+    import time
+    pid_file = tmp_path / "child.pid"
+    script = (
+        f"import pathlib, subprocess, sys, time; "
+        f"c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(c.pid)); "
+        f"print('inizio', flush=True); time.sleep(30)"
+    )
+    start = time.monotonic()
+    code, out = runner.sh_stream([sys.executable, "-c", script], tmp_path, 15, idle_timeout=0.4)
+    elapsed = time.monotonic() - start
+    assert code == runner.IDLE_TIMEOUT_CODE and "inizio" in out and elapsed < 5
+    child_pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+    # Una corsa chiacchierona su stdout o stderr oltre idle_timeout non viene interrotta
+    code_out, out_out = runner.sh_stream(
+        [sys.executable, "-c", "import time\nfor i in range(1, 6):\n print(f'r{i}', flush=True); time.sleep(0.12)"],
+        tmp_path, 10, idle_timeout=0.35,
+    )
+    assert code_out == 0 and all(f"r{i}" in out_out for i in range(1, 6))
+
+    code_err, out_err = runner.sh_stream(
+        [sys.executable, "-c",
+         "import sys, time\nfor i in range(1, 6):\n print(f'e{i}', file=sys.stderr, flush=True); time.sleep(0.12)"],
+        tmp_path, 10, idle_timeout=0.35,
+    )
+    assert code_err == 0 and all(f"e{i}" in out_err for i in range(1, 6))
+
+
+def test_execute_idle_watchdog_kills_hung_agent_and_allows_chatty(repo, tmp_path):
+    import sys
+    import time
+    repo, _ = repo
+    j = job(repo, tmp_path)
+    j["limits"]["agent_timeout_minutes"] = 1
+    j["limits"]["agent_idle_minutes"] = 0.005  # 0.3s: scatta ben prima del timeout di 60s
+
+    hung_script = "import sys, time; print('{\"type\":\"system\"}', flush=True); time.sleep(30)"
+
+    def hung_agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
+        return runner.sh_stream([sys.executable, "-c", hung_script], cwd, timeout, env, check=check,
+                                on_line=on_line, idle_timeout=idle_timeout)
+
+    api = Api()
+    start = time.monotonic()
+    runner.execute(j, api, run_agent=hung_agent, gh=fake_gh([]))
+    elapsed = time.monotonic() - start
+    last = api.updates[-1]
+    assert elapsed < 5
+    assert (last["status"], last["step"], last["rate_limited"]) == ("failed", "agent", False)
+    assert last["error"] == "bloccato allo step agent, nessun output da 0.005 min"
+    assert (tmp_path / "wt" / "novainfo-7").exists()
+
+    # Un agente chiacchierone che supera agent_idle_minutes complessivi finisce regolarmente
+    chatty_script = (
+        "import json, pathlib, time; "
+        "[print(json.dumps({'type':'system'}), flush=True) or time.sleep(0.12) for _ in range(5)]; "
+        "pathlib.Path('app.txt').write_text('v2\\n'); "
+        "print(json.dumps({'type':'result','subtype':'success','result':'Fatto.','is_error':False}), flush=True)"
+    )
+
+    def chatty_agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
+        return runner.sh_stream([sys.executable, "-c", chatty_script], cwd, timeout, env, check=check,
+                                on_line=on_line, idle_timeout=idle_timeout)
+
+    j_chatty = {**j, "run_id": 8, "branch": "agent/8"}
+    api2, calls = Api(), []
+    runner.execute(j_chatty, api2, run_agent=chatty_agent, gh=fake_gh(calls))
+    assert api2.updates[-1]["status"] == "pr_open"
+
+    # Anche execute_plan usa il watchdog di inattività
+    j_plan = {**j, **PLAN_JOB, "run_id": 9, "branch": "agent/9"}
+    api3 = Api()
+    runner.execute_plan(j_plan, api3, run_agent=hung_agent)
+    assert (api3.updates[-1]["status"], api3.updates[-1]["step"]) == ("failed", "agent")
+    assert api3.updates[-1]["error"] == "bloccato allo step agent, nessun output da 0.005 min"
+
+
+def test_idle_watchdog_provider_gating_and_parse_agent(repo, tmp_path):
+    repo, _ = repo
+    seen_idle = []
+
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None, idle_timeout=None):
+        seen_idle.append(idle_timeout)
+        (Path(cwd) / "app.txt").write_text("v2\n")
+        return 0, json.dumps({"result": "ok", "is_error": False})
+
+    # Provider senza streams_output (copilot): idle_timeout resta None
+    j_cp = job(repo, tmp_path)
+    j_cp["executor"] = {"name": "copilot", "cli": "copilot", "model": "auto", "family": "github"}
+    j_cp["limits"]["agent_idle_minutes"] = 20
+    runner.execute(j_cp, Api(), run_agent=agent, gh=fake_gh([]))
+    assert seen_idle == [None]
+
+    # Server vecchio (senza agent_idle_minutes in limits): usa il default 20 min
+    j_old = {**job(repo, tmp_path), "run_id": 8, "branch": "agent/8"}
+    runner.execute(j_old, Api(), run_agent=agent, gh=fake_gh([]))
+    assert seen_idle[-1] == 20 * 60
+
+    assert runner._agent_idle_minutes({}, "claude") == 20.0
+    assert runner._agent_idle_minutes({"agent_idle_minutes": "bad"}, "claude") == 20.0
+    assert runner._agent_idle_minutes({"agent_idle_minutes": 0}, "claude") is None
+    assert runner._agent_idle_minutes({"agent_idle_minutes": 10}, "copilot") is None
+
+    # parse_agent gestisce 125 prima del provider (nessun falso rate_limited o successo)
+    noisy = json.dumps({"type": "result", "result": "usage limit reached", "is_error": False})
+    assert runner.parse_agent("claude", runner.IDLE_TIMEOUT_CODE, noisy, step="fix", idle_minutes=20) == (
+        "", "bloccato allo step fix, nessun output da 20 min", False)

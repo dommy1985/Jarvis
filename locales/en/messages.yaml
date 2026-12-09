@@ -343,6 +343,7 @@ notif.failed: |-
   ❌ Run #{run_id}: {ref} {title}
       failed in {step}: {error}
       The item is approved again: you can relaunch it.
+notif.failed_commands: "<code>go {pos}</code> · <code>go {pos} note: &lt;instructions&gt;</code> · <code>go {pos} plan</code>"
 notif.needs_info: |-
   ❓ Run #{run_id}: {ref} {title}
       The agent made no changes and requested clarification to proceed.
@@ -468,6 +469,7 @@ runner.err.nothing_in_sub: nothing to commit in {path} besides local files
 runner.err.nothing: nothing to commit besides local files
 runner.err.no_plan: the agent did not write any plan
 runner.err.runner: 'runner error: {error}'
+runner.err.agent_idle: 'hung at step {step}, no output for {minutes:g} min'
 runner.msg.peer: "#{run_id} {project} {ref}: {title}"
 runner.msg.no_peers: no other active run
 runner.msg.sent: "message {msg_id} sent"
@@ -540,6 +542,7 @@ config.err.counterpart_family: 'counterparts.{family}: {executor} is in the same
 config.err.project_field: 'projects.{name}: missing {field}'
 config.err.reserved_executor: '{name} is reserved for "go N {name}": it cannot be an executor name'
 config.err.failover: 'runner.failover_after_minutes must be a number greater than 0'
+config.err.agent_idle: 'runner.agent_idle_minutes must be a number >= 0 (0 disables)'
 config.err.target: 'projects.{name}: invalid target ''{target}'' (mac, vps or auto)'
 config.err.override: 'projects.{name}.override.{task_type}: unknown executor {executor}'
 config.err.classifier_provider: 'classifier.provider «{provider}» is unknown (supported: {available})'

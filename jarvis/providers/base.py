@@ -9,8 +9,9 @@ from collections.abc import Callable, Sequence
 
 from jarvis.i18n import t
 
-CAPABILITIES = ("execute", "plan_structured", "review", "quota", "concurrent", "inbox_hook")
-# concurrent: più sessioni insieme; inbox_hook: un comando dopo ogni strumento può aggiungere contesto (mailbox)
+CAPABILITIES = ("execute", "plan_structured", "review", "quota", "concurrent", "inbox_hook", "streams_output")
+# concurrent: più sessioni insieme; inbox_hook: un comando dopo ogni strumento può aggiungere contesto (mailbox);
+# streams_output: execute e plan emettono righe su stdout mentre lavorano (abilita il watchdog di inattività)
 QUOTA = re.compile(r"usage limit|rate.?limit|quota|RESOURCE_EXHAUSTED|\b429\b|limit reached|hit your .{0,20}limit",
                    re.IGNORECASE)
 

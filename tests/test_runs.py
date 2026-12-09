@@ -1225,3 +1225,53 @@ def test_preflight_scoped_per_runner_and_ttl_and_replacement(server):
     ]}, token="rt")
     post(f"{url}/runner/preflight", {"runner_id": "vps", "results": []}, token="rt")
     assert runs.preflight_failed(app.conn, "antigravity", "vps") is None
+
+
+def test_agent_idle_config_default_and_validation(tmp_path):
+    import yaml
+    cfg = config.load(CONFIG)
+    assert cfg.runner["agent_idle_minutes"] == 20
+    raw = yaml.safe_load(CONFIG.read_text())
+    path = tmp_path / "idle.yaml"
+    raw_zero = {**raw, "runner": {**raw.get("runner", {}), "agent_idle_minutes": 0}}
+    path.write_text(yaml.safe_dump(raw_zero))
+    assert config.load(path).runner["agent_idle_minutes"] == 0
+    for bad_val in (-1, "venti", True):
+        bad = {**raw, "runner": {**raw.get("runner", {}), "agent_idle_minutes": bad_val}}
+        path.write_text(yaml.safe_dump(bad))
+        with pytest.raises(config.ConfigError, match="agent_idle_minutes"):
+            config.load(path)
+
+
+def test_hung_and_failed_run_notifications_include_go_hint(server):
+    app, notifier, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1", 2)
+    job = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert job["limits"]["agent_idle_minutes"] == 20
+
+    post(f"{url}/runner/update", {
+        "run_id": 1, "status": "failed", "step": "agent",
+        "error": "bloccato allo step agent, nessun output da 20 min",
+    }, token="rt")
+    sent = notifier.sent[-1]
+    assert "❌ Run #1" in sent
+    assert "bloccato allo step agent, nessun output da 20 min" in sent
+    assert "<code>vai 1</code>" in sent
+
+    with i18n.using("en"):
+        app.conn.execute("UPDATE runs SET notified_status = NULL WHERE id = 1")
+        row = app.conn.execute("SELECT * FROM runs WHERE id = 1").fetchone()
+        en_msg = runs.notification(app.conn, dict(row))
+        assert "❌ Run #1" in en_msg and "<code>go 1</code>" in en_msg
+        app.conn.execute("UPDATE runs SET briefing_item_id = NULL, notified_status = NULL WHERE id = 1")
+        row2 = app.conn.execute("SELECT * FROM runs WHERE id = 1").fetchone()
+        no_item = runs.notification(app.conn, dict(row2))
+        assert "❌ Run #1" in no_item and "<code>go " not in no_item
+
+    # Un run repair fallito non suggerisce mai go/vai N (usa ripara/repair)
+    app.conn.execute("UPDATE runs SET kind = 'repair', parent_run_id = 1, notified_status = NULL WHERE id = 1")
+    repair_row = app.conn.execute("SELECT * FROM runs WHERE id = 1").fetchone()
+    repair_msg = runs.notification(app.conn, dict(repair_row))
+    assert "ripara 1" in repair_msg and "<code>vai " not in repair_msg and "<code>go " not in repair_msg
