@@ -19,6 +19,7 @@ from jarvis.config import Config
 from jarvis.i18n import alternation, get_locale, messages, t, words
 from jarvis.outcomes import feedback_line
 from jarvis.redact import mask
+from jarvis.unicode_guard import find_hidden_unicode
 
 log = logging.getLogger(__name__)
 
@@ -285,6 +286,8 @@ def _open_plan(conn: sqlite3.Connection, run_id: int | None) -> sqlite3.Row:
 def approve_plan(conn: sqlite3.Connection, run_id: int | None) -> str:
     """"approva N": parte il lavoro vero, con il piano nel prompt (run agent con plan_of = piano)."""
     plan = _open_plan(conn, run_id)
+    if code := find_hidden_unicode(plan["plan_text"] or ""):
+        raise RunError(t("runs.err.plan_hidden_unicode", run_id=plan["id"], code=code))
     conn.execute("UPDATE runs SET plan_state = 'approved' WHERE id = ?", (plan["id"],))
     cur = conn.execute(
         """INSERT INTO runs (task_id, briefing_item_id, executor, model, status, queued_at, base_branch, kind,
@@ -302,6 +305,8 @@ def revise_plan(conn: sqlite3.Connection, run_id: int | None, note: str) -> str:
     note = note.strip()
     if not note:
         raise RunError(t("runs.err.revise_note"))
+    if code := find_hidden_unicode(note):
+        raise RunError(t("runs.err.note_hidden_unicode", code=code))
     plan = _open_plan(conn, run_id)
     conn.execute("UPDATE runs SET plan_state = 'revised' WHERE id = ?", (plan["id"],))
     cur = conn.execute(
@@ -1009,16 +1014,21 @@ def notification(conn: sqlite3.Connection, run: dict) -> str | None:
             text = t("notif.plan_running", **head, who=who, what=what)
         else:
             plan_text = run.get("plan_text") or t("notif.plan_empty")
-            questions = plantext.extract_plan_questions(plan_text)
-            q_block = ("\n\n" + t("notif.plan_questions_head") + "\n" + "\n".join(f"• {e(q)}" for q in questions)
-                       if questions else "")
-            cmd_footer = (t("notif.plan_ready_commands_questions", run_id=run["id"]) if questions
-                          else t("notif.plan_ready_commands", run_id=run["id"]))
+            if code := find_hidden_unicode(plan_text):
+                body = t("notif.plan_hidden_unicode", code=code)
+                cmd_footer = t("notif.plan_hidden_unicode_commands", run_id=run["id"])
+            else:
+                questions = plantext.extract_plan_questions(plan_text)
+                q_block = ("\n\n" + t("notif.plan_questions_head") + "\n" + "\n".join(f"• {e(q)}" for q in questions)
+                           if questions else "")
+                body = plantext.to_telegram_html(
+                    plan_text, f"{run['project']}-{run['id']}" if run.get("project") else None
+                ) + q_block
+                cmd_footer = (t("notif.plan_ready_commands_questions", run_id=run["id"]) if questions
+                              else t("notif.plan_ready_commands", run_id=run["id"]))
             text = (t("notif.plan_ready", **head, who=who)
                     + (t("notif.plan_revised") if run.get("plan_of") else "") + "\n\n"
-                    + plantext.to_telegram_html(plan_text,
-                                                f"{run['project']}-{run['id']}" if run.get("project") else None)
-                    + q_block
+                    + body
                     + "\n\n" + cmd_footer)
     elif repairing and status != "running":
         subs = json.loads(run.get("sub_pr_urls") or "[]")

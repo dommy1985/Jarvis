@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import urllib.request
 from pathlib import Path
@@ -287,3 +288,81 @@ def test_close_issue_marks_task_closed(server):
     assert ("close_issue", "alex-dev/catch-ball", 12) in gh.calls
     row = app.conn.execute("SELECT is_open, closed_at FROM tasks WHERE external_id = 'alex-dev/catch-ball#12'").fetchone()
     assert row["is_open"] == 0 and row["closed_at"] is not None
+
+
+@pytest.mark.parametrize("char, code", [
+    ("\u202a", "U+202A"),
+    ("\u202e", "U+202E"),
+    ("\u2066", "U+2066"),
+    ("\u2069", "U+2069"),
+    ("\U000e0000", "U+E0000"),
+    ("\U000e0041", "U+E0041"),
+    ("\U000e007f", "U+E007F"),
+    # Subdivision flag emoji (e.g. England) use U+E0020–U+E007F tag characters and are intentionally rejected.
+    ("\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f", "U+E0067"),
+])
+def test_validate_and_preview_reject_hidden_unicode(cfg, char, code):
+    pattern = re.escape(code)
+    for field in ("title", "body"):
+        with pytest.raises(commands.CommandError, match=pattern):
+            commands.validate(cfg, raw(**{field: f"test {char} payload"}), [BOARD])
+    with pytest.raises(commands.CommandError, match=pattern):
+        commands.validate(cfg, raw(labels=[f"bug{char}"]), [BOARD])
+    with pytest.raises(commands.CommandError, match=pattern):
+        commands.validate(cfg, raw(action="none", reply=f"Domanda {char}"), [BOARD])
+
+    action = commands.validate(cfg, raw(title="Titolo pulito"), [BOARD])
+    action["body"] = f"corpo {char}"
+    with pytest.raises(commands.CommandError, match=pattern):
+        commands.preview(action, 10)
+
+
+def test_interpret_rejects_user_hidden_unicode_but_allows_ticket_context(cfg):
+    called = []
+
+    def fake_runner(system, msg, schema, model, timeout):
+        called.append(msg)
+        return raw(title="Titolo pulito")
+
+    with pytest.raises(commands.CommandError, match="U\\+202E"):
+        commands.interpret(cfg, "apri issue \u202e", [BOARD], fake_runner)
+    assert called == []
+
+    # Hidden Unicode in unrelated ticket context must not block the command; validate/preview guard the output.
+    res = commands.interpret(
+        cfg,
+        "apri issue su catch-ball",
+        [BOARD],
+        fake_runner,
+        tickets=[{"key": "PROJ-1", "title": "Bad \u202e ticket"}],
+    )
+    assert res["title"] == "Titolo pulito"
+    assert len(called) == 1
+
+
+def test_command_accepts_accented_text_and_emoji(cfg):
+    a = commands.validate(
+        cfg,
+        raw(
+            title="Aggiorna naïve café àèéìòù ÀÈÉÌÒÙ 🚀",
+            body="Testo normale con emoji 👍 ⚠️ 😀 👨‍👩‍👧‍👦 e bandiera 🇮🇹.",
+            labels=["bug", "priorità"],
+        ),
+        [BOARD],
+    )
+    text = commands.preview(a, 10)
+    assert "Aggiorna naïve café àèéìòù ÀÈÉÌÒÙ 🚀" in text
+    assert "🇮🇹" in text
+
+
+def test_server_rejects_hidden_unicode_in_command_end_to_end(server):
+    app, gh, outputs, url = server
+    outputs.append(raw(title="Apri \u202efdp.exe"))
+    r = reply(url, "apri issue su catch-ball", 80)
+    assert r["message"]["text"].startswith("🤔 ") and "U+202E" in r["message"]["text"]
+    assert not commands.has_pending(app.conn, 10)
+    assert not any(c[0] == "create_issue" for c in gh.calls)
+
+    r2 = reply(url, "apri issue \U000e0001 su catch-ball", 81)
+    assert r2["message"]["text"].startswith("🤔 ") and "U+E0001" in r2["message"]["text"]
+    assert not commands.has_pending(app.conn, 10)

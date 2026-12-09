@@ -6,6 +6,9 @@ Upgrade order when a release touches the server–runner contract: server first,
 
 ## [Unreleased]
 
+### Security
+- **Reject hidden Unicode in previews** (#20). GitHub command interpretation/validation/preview (`jarvis/commands.py`) and plan previews/approval/revision (`jarvis/runs.py`) now detect and refuse payloads containing bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) or Unicode tag characters (`U+E0000`–`U+E007F`), including subdivision flag emoji that rely on tag characters. Plan notifications replace tainted previews with a localized refusal notice and block `approve`.
+
 ## [0.1.11] - 2026-12-09
 
 ### Added

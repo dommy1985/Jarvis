@@ -155,6 +155,7 @@ commands.err.status_not_found: 'stato «{status}» non esiste in {title}: {statu
 commands.err.status_needs_board: per cambiare stato serve la board
 commands.err.which_board: su quale board?
 commands.err.which_status: quale stato?
+commands.err.hidden_unicode: 'carattere Unicode nascosto ({code}) non consentito'
 commands.preview.head: 🛠 <b>{verb}</b> su {target}
 commands.preview.title: <b>Titolo:</b> {title}
 commands.preview.body: <b>Testo:</b> {body}
@@ -232,6 +233,8 @@ runs.plan_state.not_ready: non ancora pronto
 runs.err.plan_state: 'il piano #{run_id} è {state}'
 runs.plan_approved: '👍 Piano #{plan_id} approvato: in coda il lavoro con {executor} (run #{run_id}).'
 runs.err.revise_note: 'scrivi cosa vuoi cambiare: modifica N <testo>'
+runs.err.plan_hidden_unicode: 'il piano #{run_id} contiene caratteri Unicode nascosti ({code}) e non può essere approvato'
+runs.err.note_hidden_unicode: 'la nota contiene caratteri Unicode nascosti ({code})'
 runs.plan_revised: '✏️ In coda un nuovo piano (run #{run_id}) dal #{plan_id} con la tua nota.'
 runs.plan_discarded: '🗑 Piano #{plan_id} scartato: la voce torna approvata, puoi rilanciarla.'
 runs.err.no_log: nessun run in corso e nessun log recente
@@ -286,6 +289,8 @@ notif.plan_empty: (piano vuoto)
 notif.plan_questions_head: "❓ <b>Domande e decisioni aperte:</b>"
 notif.plan_ready_commands: <code>approva {run_id}</code> · <code>modifica {run_id} &lt;testo&gt;</code> · <code>scarta {run_id}</code>
 notif.plan_ready_commands_questions: <code>modifica {run_id} &lt;tua risposta&gt;</code> · <code>approva {run_id}</code> · <code>scarta {run_id}</code>
+notif.plan_hidden_unicode: '⚠️ Anteprima del piano rifiutata: contiene caratteri Unicode nascosti ({code}).'
+notif.plan_hidden_unicode_commands: <code>modifica {run_id} &lt;testo&gt;</code> · <code>scarta {run_id}</code>
 notif.sub_pr: "\n    PR submodule: {url}"
 notif.repair_done: |-
   🛠 Run #{run_id}: {ref} {title}

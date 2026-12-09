@@ -140,3 +140,52 @@ def test_log_snapshot_and_follow(server, monkeypatch):  # noqa: F811
     for _ in range(4):  # tetto di righe per run (100 per invio)
         runs.add_log(app.conn, 1, ["x"] * 100)
     assert app.conn.execute("SELECT COUNT(*) FROM run_log WHERE run_id = 1").fetchone()[0] == runs.LOG_PER_RUN
+
+
+def test_plan_preview_refuses_hidden_unicode_and_blocks_approve(server):  # noqa: F811
+    import re
+    import pytest
+
+    app, notifier, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    for idx, (char, code) in enumerate(
+        [("\u202e", "U+202E"), ("\u2066", "U+2066"), ("\U000e0041", "U+E0041")],
+        start=1,
+    ):
+        say(url, "vai 1 piano", idx * 10)
+        job = claim(url)
+        tainted_plan = (
+            "1. Causa: ok\n"
+            f"2. Modifiche: file{char}segreto.kt\n"
+            "4. **Rischi e domande**:\n"
+            f"- Domanda {char} nascosta?\n"
+        )
+        finish_plan(url, job["run_id"], plan=tainted_plan)
+        sent = notifier.sent[-1]
+        assert "Anteprima del piano rifiutata" in sent and code in sent
+        assert char not in sent and "segreto.kt" not in sent and "Domanda" not in sent
+        assert f"<code>scarta {job['run_id']}</code>" in sent
+        assert f"approva {job['run_id']}" not in sent
+
+        with pytest.raises(runs.RunError, match=re.escape(code)):
+            runs.approve_plan(app.conn, job["run_id"])
+        assert "non può essere approvato" in say(url, f"approva {job['run_id']}", idx * 10 + 1)
+
+        with pytest.raises(runs.RunError, match="U\\+202E"):
+            runs.revise_plan(app.conn, job["run_id"], "nota \u202e")
+
+        assert say(url, f"scarta {job['run_id']}", idx * 10 + 2).startswith(f"🗑 Piano #{job['run_id']} scartato")
+
+
+def test_plan_preview_allows_accented_text_and_emoji(server):  # noqa: F811
+    app, notifier, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1 piano", 2)
+    job = claim(url)
+    clean_plan = "1. Causa: naïve café àèéìòù ÀÈÉÌÒÙ 🚀\n2. Modifiche: Foo.kt 👍 🇮🇹"
+    finish_plan(url, job["run_id"], plan=clean_plan)
+    sent = notifier.sent[-1]
+    assert "naïve café àèéìòù ÀÈÉÌÒÙ 🚀" in sent and "Foo.kt 👍 🇮🇹" in sent
+    assert say(url, f"approva {job['run_id']}", 3).startswith("👍 Piano")
