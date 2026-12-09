@@ -93,3 +93,9 @@ def test_extract_plan_questions_returns_empty_when_no_questions_section():
         "3. Test: FooTest.kt\n"
     )
     assert extract_plan_questions(plan) == []
+
+
+def test_accented_text_and_emoji_pass_rendering():
+    text = "### Perché naïve café àèéìòù ÀÈÉÌÒÙ\n- Controlla **Foo.kt** 🚀 👍 ⚠️ 🇮🇹"
+    out = to_telegram_html(text)
+    assert out == "<b>Perché naïve café àèéìòù ÀÈÉÌÒÙ</b>\n• Controlla <b>Foo.kt</b> 🚀 👍 ⚠️ 🇮🇹"

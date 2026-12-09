@@ -15,6 +15,7 @@ from jarvis import i18n
 from jarvis.config import Config
 from jarvis.github import GitHub, GitHubError
 from jarvis.i18n import t, words
+from jarvis.unicode_guard import find_hidden_unicode
 
 ACTIONS = ("create_issue", "add_to_project", "set_status", "assign", "close_issue")
 JIRA_KEY = re.compile(r"\b([A-Za-z][A-Za-z0-9]+-\d+)\b")
@@ -23,6 +24,11 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 class CommandError(ValueError):
     """Azione non valida o non eseguibile: il messaggio va mostrato all'owner."""
+
+
+def _reject_hidden_unicode(value: object) -> None:
+    if code := find_hidden_unicode(value):
+        raise CommandError(t("commands.err.hidden_unicode", code=code))
 
 
 def _nullable(kind: str) -> dict:
@@ -94,6 +100,7 @@ def fetch_projects(cfg: Config, gh: GitHub) -> list[dict]:
 
 def interpret(cfg: Config, text: str, projects: list[dict], runner, previous: dict | None = None,
               tickets: list[dict] | None = None) -> dict:
+    _reject_hidden_unicode(text)
     executor = cfg.raw["executors"][cfg.commands["executor"]]
     return runner(cfg.fill(i18n.prompt("commands")), message(cfg, text, projects, previous, tickets), schema(),
                   executor["model"], cfg.commands["timeout_seconds"])
@@ -101,6 +108,7 @@ def interpret(cfg: Config, text: str, projects: list[dict], runner, previous: di
 
 def validate(cfg: Config, raw: dict, projects: list[dict]) -> dict:
     """Output del modello -> azione eseguibile. Solleva CommandError con un messaggio per l'owner."""
+    _reject_hidden_unicode(raw)
     action = raw.get("action")
     if action == "none" or action not in ACTIONS:
         raise CommandError(raw.get("reply") or t("commands.err.not_understood"))
@@ -162,6 +170,7 @@ def validate(cfg: Config, raw: dict, projects: list[dict]) -> dict:
 
 
 def preview(action: dict, minutes: int) -> str:
+    _reject_hidden_unicode(action)
     e = lambda s: html.escape(str(s), quote=False)  # noqa: E731
     target = f"<code>{e(action['repo'])}</code>"
     if action["issue_number"]:
