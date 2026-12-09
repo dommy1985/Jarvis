@@ -24,6 +24,7 @@ import argparse
 import functools
 import json
 import logging
+import math
 import os
 import pwd
 import re
@@ -81,6 +82,10 @@ LOCAL_PORT = 8090
 POLL_SECONDS = 60
 AGENT_RETRY_SECONDS = 30
 CHECK_SECONDS = 30
+DEFAULT_AGENT_IDLE_MINUTES = 20  # default di runner.agent_idle_minutes (server precedente o valore assente/non valido)
+# Codice interno del runner: restituito da sh_stream quando scatta il watchdog di inattività (come 124 per timeout;
+# se la CLI uscisse spontaneamente con 125 mentre il watchdog è attivo verrebbe interpretato allo stesso modo).
+IDLE_TIMEOUT_CODE = 125
 SHUTDOWN_JOIN_SECONDS = 120  # all'arresto i run in corso hanno questo tempo per fermarsi e mandare l'esito
 SHUTDOWN = threading.Event()  # SIGTERM: i run in corso si fermano al prossimo controllo, come con "ferma N"
 HOOKS = JARVIS_HOME / "hooks"
@@ -488,17 +493,29 @@ def sh(cmd: list[str] | str, cwd: Path, timeout: int, env: dict | None = None, c
 
 
 def sh_stream(cmd: list[str] | str, cwd: Path, timeout: int, env: dict | None = None, check=None,
-              on_line=None) -> tuple[int, str]:
-    """Come sh(), ma passa a `on_line` ogni riga di stdout appena arriva (agenti in stream-json)."""
+              on_line=None, idle_timeout: float | None = None) -> tuple[int, str]:
+    """Come sh(), ma passa a `on_line` ogni riga di stdout appena arriva (agenti in stream-json).
+
+    Se `idle_timeout` è impostato (> 0, in secondi) e non arrivano righe né su stdout né su stderr per quel tempo,
+    termina il process group e restituisce `IDLE_TIMEOUT_CODE`.
+    """
     args = [login_shell(), "-lc", cmd] if isinstance(cmd, str) else cmd
     proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                             start_new_session=True, bufsize=1)
     out: list[str] = []
     err: list[str] = []
+    last_output = time.monotonic()
+    output_lock = threading.Lock()
+
+    def touch() -> None:
+        nonlocal last_output
+        with output_lock:
+            last_output = time.monotonic()
 
     def pump(stream, sink, callback):
         for line in stream:
             sink.append(line)
+            touch()
             if callback:
                 try:
                     callback(line.rstrip("\n"))
@@ -509,17 +526,34 @@ def sh_stream(cmd: list[str] | str, cwd: Path, timeout: int, env: dict | None = 
                threading.Thread(target=pump, args=(proc.stderr, err, None), daemon=True)]
     for t in threads:
         t.start()
-    deadline = time.monotonic() + timeout
+    now = time.monotonic()
+    deadline = now + timeout
+    next_check = now + CHECK_SECONDS
+    idle_limit = idle_timeout if idle_timeout is not None and idle_timeout > 0 else None
     code, note = None, ""
     while code is None:
+        now = time.monotonic()
+        waits = [max(0.0, next_check - now), max(0.0, deadline - now)]
+        if idle_limit is not None:
+            with output_lock:
+                idle_deadline = last_output + idle_limit
+            waits.append(max(0.0, idle_deadline - now))
         try:
-            proc.wait(timeout=max(1, min(CHECK_SECONDS, deadline - time.monotonic())))
+            proc.wait(timeout=max(0.05, min(waits)))
             code = proc.returncode
         except subprocess.TimeoutExpired:
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 code, note = 124, f"\n[timeout dopo {timeout}s]"
-            elif check and check():
-                code, note = 130, "\n[fermato da Telegram]"
+            elif idle_limit is not None:
+                with output_lock:
+                    idle_deadline = last_output + idle_limit
+                if now >= idle_deadline:
+                    code, note = IDLE_TIMEOUT_CODE, f"\n[nessun output per {idle_limit:g}s]"
+            if code is None and check and now >= next_check:
+                next_check = now + CHECK_SECONDS
+                if check():
+                    code, note = 130, "\n[fermato da Telegram]"
     if proc.poll() is None:
         _kill(proc)
     for t in threads:
@@ -641,10 +675,29 @@ def transient(output: str) -> bool:
     return bool(TRANSIENT.search(output)) and not re.search(r"quota|usage limit|RESOURCE_EXHAUSTED", output, re.I)
 
 
-def parse_agent(cli: str, code: int, output: str) -> tuple[str, str | None, bool]:
+def _agent_idle_minutes(limits: dict, cli: str) -> float | None:
+    """Minuti di silenzio prima di terminare l'agente: None se disattivato (<= 0) o se il provider non streama."""
+    if not providers.can(cli, "streams_output"):
+        return None
+    raw = limits.get("agent_idle_minutes")
+    if raw is None or isinstance(raw, bool):
+        return float(DEFAULT_AGENT_IDLE_MINUTES)
+    try:
+        minutes = float(raw)
+    except (TypeError, ValueError):
+        return float(DEFAULT_AGENT_IDLE_MINUTES)
+    if not math.isfinite(minutes):
+        return float(DEFAULT_AGENT_IDLE_MINUTES)
+    return minutes if minutes > 0 else None
+
+
+def parse_agent(cli: str, code: int, output: str, *, step: str = "agent",
+                idle_minutes: float | None = DEFAULT_AGENT_IDLE_MINUTES) -> tuple[str, str | None, bool]:
     """(riepilogo, errore bloccante o None, quota esaurita)."""
     if code == 124:
         return "", tr("prov.agent_timeout"), False
+    if code == IDLE_TIMEOUT_CODE and idle_minutes is not None:
+        return "", tr("runner.err.agent_idle", step=step, minutes=idle_minutes), False
     if provider := providers.get(cli):
         return provider.parse_output(code, output)
     return "", tr("runner.unknown_cli", cli=cli), False
@@ -1032,19 +1085,23 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
             quota.append({**b, "kind": "exhausted"})
         return tr("runner.quota_detail", bucket=empty[0]["bucket"], reset=empty[0]["reset_at"]) if empty else None
 
-    def run_executor(prompt: str, what: str = "agent") -> tuple[str, str | None, bool, int, str]:
+    def run_executor(prompt: str, what: str = "agent", step_name: str = "agent") -> tuple[str, str | None, bool, int, str]:
         cli = job["executor"]["cli"]
+        idle_min = _agent_idle_minutes(limits, cli)
+        idle_s = idle_min * 60 if idle_min is not None else None
         for attempt in (1, 2):
             code, out = run_agent(agent_command(job, prompt), cwd, limits["agent_timeout_minutes"] * 60 + 60,
-                                  agent_env(mailbox=job.get("mailbox")), check=stop_requested, on_line=feed.events(cli))
+                                  agent_env(mailbox=job.get("mailbox")), check=stop_requested, on_line=feed.events(cli),
+                                  idle_timeout=idle_s)
             if code == 130:
                 raise Cancelled()
             save_output(run_id, what, out)
             for item in permission_denials(cli, out, root=str(wt)):
                 if item not in new_denials:
                     new_denials.append(item)
-            summary, error, rate_limited = parse_agent(cli, code, out)
-            if not error or rate_limited or code == 124 or attempt == 2 or not transient(out):
+            summary, error, rate_limited = parse_agent(cli, code, out, step=step_name, idle_minutes=idle_min)
+            idle_hit = code == IDLE_TIMEOUT_CODE and idle_min is not None
+            if not error or rate_limited or code == 124 or idle_hit or attempt == 2 or not transient(out):
                 break
             log.warning("run %s: errore temporaneo dell'agente, riprovo: %s", run_id, error[:200])
             notes.append(tr("runner.note.transient", error=error[:200]))
@@ -1215,7 +1272,7 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
             fix_summary, error, _, _, _ = run_executor(
                 build_prompt(fix_job) + i18n.prompt("fix").replace(
                     "{review}", json.dumps({k: v for k, v in feedback.items() if v}, ensure_ascii=False, indent=1)),
-                f"fix-{len(fixes) + 1}")
+                f"fix-{len(fixes) + 1}", step_name="fix")
             if error:
                 notes.append(tr("runner.note.fix_failed", error=error[:300]))
                 return False
@@ -1434,12 +1491,14 @@ def execute_plan(job: dict, api: Api, run_agent=sh_stream, usage=None) -> None:
                 quota.extend({**b, "kind": "exhausted"} for b in empty)
                 raise StepError(step, tr("runner.err.quota", cli=cli, detail=tr(
                     "runner.quota_detail", bucket=empty[0]["bucket"], reset=empty[0]["reset_at"])), rate_limited=True)
+        idle_min = _agent_idle_minutes(limits, cli)
+        idle_s = idle_min * 60 if idle_min is not None else None
         code, out = run_agent(plan_command(job, plan_prompt(job)), cwd, minutes * 60 + 30, agent_env(),
-                              check=stop_requested, on_line=feed.events(cli))
+                              check=stop_requested, on_line=feed.events(cli), idle_timeout=idle_s)
         if code == 130:
             raise Cancelled()
         save_output(run_id, "plan", out)
-        plan, error, rate_limited = parse_agent(cli, code, out)
+        plan, error, rate_limited = parse_agent(cli, code, out, step=step, idle_minutes=idle_min)
         if rate_limited:
             quota.append(rate_limit_event(cli, out))
         if error:

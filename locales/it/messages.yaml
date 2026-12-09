@@ -343,6 +343,7 @@ notif.failed: |-
   ❌ Run #{run_id}: {ref} {title}
       fallito in {step}: {error}
       La voce torna approvata: puoi rilanciarla.
+notif.failed_commands: "<code>vai {pos}</code> · <code>vai {pos} nota: &lt;istruzioni&gt;</code> · <code>vai {pos} piano</code>"
 notif.needs_info: |-
   ❓ Run #{run_id}: {ref} {title}
       L'agente non ha modificato file e chiede chiarimenti per procedere.
@@ -468,6 +469,7 @@ runner.err.nothing_in_sub: niente da committare in {path} oltre ai file locali
 runner.err.nothing: niente da committare oltre ai file locali
 runner.err.no_plan: l'agente non ha scritto nessun piano
 runner.err.runner: 'errore del runner: {error}'
+runner.err.agent_idle: 'bloccato allo step {step}, nessun output da {minutes:g} min'
 runner.msg.peer: "#{run_id} {project} {ref}: {title}"
 runner.msg.no_peers: nessun altro run attivo
 runner.msg.sent: "messaggio {msg_id} inviato"
@@ -540,6 +542,7 @@ config.err.counterpart_family: 'counterparts.{family}: {executor} è della stess
 config.err.project_field: 'projects.{name}: manca {field}'
 config.err.reserved_executor: '{name} è riservato a "vai N {name}": non può essere il nome di un esecutore'
 config.err.failover: 'runner.failover_after_minutes deve essere un numero maggiore di 0'
+config.err.agent_idle: 'runner.agent_idle_minutes deve essere un numero >= 0 (0 disattiva)'
 config.err.target: 'projects.{name}: target ''{target}'' non valido (mac, vps o auto)'
 config.err.override: 'projects.{name}.override.{task_type}: esecutore sconosciuto {executor}'
 config.err.classifier_provider: 'classifier.provider «{provider}» sconosciuto (supportati: {available})'

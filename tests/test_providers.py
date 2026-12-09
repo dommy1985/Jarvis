@@ -16,9 +16,11 @@ def test_registry_maps_cli_names_to_providers():
     assert providers.get("claude") is claude or isinstance(providers.get("claude"), ClaudeProvider)
     assert providers.get("nope") is None
     assert isinstance(providers.get("claude"), Provider)
-    assert {"execute", "plan_structured", "review"} <= providers.get("claude").capabilities
+    assert {"execute", "plan_structured", "review", "streams_output"} <= providers.get("claude").capabilities
     assert "quota" not in providers.get("claude").capabilities  # Claude non espone le quote
-    assert isinstance(providers.get("agy"), AgyProvider) and "quota" in providers.get("agy").capabilities
+    assert isinstance(providers.get("agy"), AgyProvider)
+    assert {"quota", "streams_output"} <= providers.get("agy").capabilities
+    assert not providers.can("copilot", "streams_output")
     assert providers.can("agy", "plan_structured") and providers.can("claude", "plan_structured")
     assert not providers.can("nope", "execute")
 

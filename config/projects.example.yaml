@@ -37,6 +37,7 @@ runner:
   worktrees: ~/.jarvis/worktrees
   setup_timeout_minutes: 30
   agent_timeout_minutes: 60
+  agent_idle_minutes: 20    # kill streaming agent if no stdout/stderr for N min (0 disables; set above slowest tool/test call)
   test_timeout_minutes: 45
   stale_hours: 3
   max_parallel: 1           # runs at once on the runner; parallel only across projects (see runner/README.md)
