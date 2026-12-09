@@ -9,7 +9,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Callable
 
-from jarvis import i18n, outcomes, providers
+from jarvis import i18n, outcomes, providers, runs
 from jarvis.config import Config
 from jarvis.i18n import t
 
@@ -57,9 +57,10 @@ def schema(cfg: Config) -> dict:
     }
 
 
-def runner_for(cfg: Config, section: str = "planner") -> ClaudeRunner:
-    """Runner strutturato del provider dell'esecutore configurato in `planner` o `commands`."""
-    provider = providers.get(cfg.raw["executors"][cfg.raw[section]["executor"]]["cli"])
+def runner_for(cfg: Config, section: str = "planner", executor_name: str | None = None) -> ClaudeRunner:
+    """Runner strutturato del provider dell'esecutore configurato in `planner` o `commands` (o `executor_name`)."""
+    name = executor_name or cfg.raw[section]["executor"]
+    provider = providers.get(cfg.raw["executors"][name]["cli"])
 
     def run(system: str, message: str, json_schema: dict, model: str, timeout: int) -> dict:
         try:
@@ -108,18 +109,34 @@ def candidates(conn: sqlite3.Connection, cfg: Config, today: str, focus: list[st
     return tasks
 
 
+def _step_down(cfg: Config, executor_name: str, cheaper: str | None) -> str:
+    """Abbassa a `cheaper` solo esecutori non umani la cui CLI ha capability `cost`."""
+    if not cheaper or executor_name == cheaper:
+        return executor_name
+    ex = cfg.raw["executors"].get(executor_name, {})
+    if ex.get("human") or not providers.can(ex.get("cli"), "cost"):
+        return executor_name
+    return cheaper
+
+
 def _message(
     cfg: Config,
     hours: float,
     tasks: list[dict],
     focus: list[str] | None = None,
     track_record: list[dict] | None = None,
+    *,
+    capped: bool = False,
 ) -> str:
     executors = {
         name: (t("planner.by_hand", owner=cfg.owner_name) if e.get("human") else f"{e['cli']} · {e['model']}")
         for name, e in cfg.raw["executors"].items()
     }
-    context = {"available_hours": hours, "executors": executors, "routing": cfg.raw["routing"]}
+    cheaper = cfg.budget["cheaper_executor"] if capped else None
+    routing = {k: _step_down(cfg, v, cheaper) for k, v in cfg.raw["routing"].items()}
+    context = {"available_hours": hours, "executors": executors, "routing": routing}
+    if capped and cheaper:
+        context["daily_budget_exceeded"] = True
     if focus:
         context["focus_projects"] = sorted(cfg.focus_projects(focus))
     if track_record:
@@ -153,15 +170,21 @@ def plan(
     if existing and existing["status"] in ("sent", "confirmed") and not force:
         raise BriefingLocked(t("planner.err.locked", date=date, status=existing["status"]))
 
-    runner = runner or runner_for(cfg, "planner")
+    budget_cfg = cfg.budget
+    cap, cheaper = budget_cfg["daily_cap_usd"], budget_cfg["cheaper_executor"]
+    capped = bool(cap is not None and cheaper and runs.daily_spend(conn, date, cfg.tz) >= cap)
+    planner_name = _step_down(cfg, cfg.planner["executor"], cheaper if capped else None)
+    runner = runner or runner_for(cfg, "planner", planner_name)
     tasks = candidates(conn, cfg, date, focus)
-    executor = cfg.raw["executors"][cfg.planner["executor"]]
+    executor = cfg.raw["executors"][planner_name]
     output, error = None, None
     if tasks:
         track_record = outcomes.executor_stats(conn, days=TRACK_RECORD_DAYS, as_of=date, tz=cfg.tz)
         try:
             output = runner(
-                cfg.fill(i18n.prompt("planner")), _message(cfg, hours, tasks, focus, track_record), schema(cfg),
+                cfg.fill(i18n.prompt("planner")),
+                _message(cfg, hours, tasks, focus, track_record, capped=capped),
+                schema(cfg),
                 executor["model"], cfg.planner["timeout_seconds"],
             )
         except PlannerError as e:
@@ -184,7 +207,7 @@ def plan(
                        error = ?, telegram_message_id = NULL, created_at = ?, sent_at = NULL, confirmed_at = NULL,
                        focus = ?
                    WHERE id = ?""",
-                (hours, "failed" if error else "draft", cfg.planner["executor"],
+                (hours, "failed" if error else "draft", planner_name,
                  json.dumps(output, ensure_ascii=False) if output else None, error, _now(),
                  json.dumps(focus) if focus else None, existing["id"]),
             )
@@ -194,7 +217,7 @@ def plan(
                 """INSERT INTO briefings (date, available_hours, status, planner_executor, raw_output, error, created_at,
                                          focus)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (date, hours, "failed" if error else "draft", cfg.planner["executor"],
+                (date, hours, "failed" if error else "draft", planner_name,
                  json.dumps(output, ensure_ascii=False) if output else None, error, _now(),
                  json.dumps(focus) if focus else None),
             ).lastrowid
@@ -210,6 +233,8 @@ def plan(
             ).fetchone():
                 continue  # duplicato
             executor_name, source = cfg.executor_for(task["project"], item["type"], item["executor"])
+            if capped and source != "project_rule":
+                executor_name = _step_down(cfg, executor_name, cheaper)
             position += 1
             # Solo dipendenze verso le voci di oggi già elencate: id inventati, il task stesso e i cicli si ignorano.
             depends = sorted({d for d in item.get("depends_on") or [] if isinstance(d, int) and d in earlier})
@@ -233,6 +258,8 @@ def plan(
             ).fetchone():
                 continue  # già fra le voci o duplicato
             executor_name, source = cfg.executor_for(task["project"], item["type"], item["executor"])
+            if capped and source != "project_rule":
+                executor_name = _step_down(cfg, executor_name, cheaper)
             rank += 1
             conn.execute(
                 """INSERT INTO briefing_reserves (briefing_id, task_id, rank, proposed_type, proposed_executor,

@@ -451,3 +451,48 @@ def test_provider_probe_commands_and_parsing():
     assert "model retired" in agy.parse_probe(3, 'AGY_ERROR: {"error":"model retired"}', "")
     assert agy.parse_version("1.5.27\n") == "1.5.27"
     assert agy.parse_version("GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check.\n") == "GitHub Copilot CLI 1.0.120."
+
+
+def test_cost_and_max_budget_capabilities_and_parsing():
+    from pathlib import Path
+    fix = Path(__file__).resolve().parent / "fixtures" / "providers"
+    assert {"cost", "max_budget"} <= claude.capabilities
+    assert "cost" not in agy.capabilities and "max_budget" not in agy.capabilities
+    copilot = providers.get("copilot")
+    assert "cost" not in copilot.capabilities and "max_budget" not in copilot.capabilities
+
+    assert claude.budget_args(2.5) == ["--max-budget-usd", "2.5"]
+    assert claude.budget_args(5.0) == ["--max-budget-usd", "5"]
+    assert claude.budget_args(None) == [] and claude.budget_args(0) == []
+    assert agy.budget_args(2.5) == [] and copilot.budget_args(2.5) == []
+
+    parsed_json = claude.parse_cost((fix / "claude" / "json_output.json").read_text())
+    assert parsed_json == {"cost_usd": 0.0033877, "input_tokens": 33339, "output_tokens": 5}
+    parsed_structured = claude.parse_cost((fix / "claude" / "structured_output.json").read_text())
+    assert parsed_structured["cost_usd"] == pytest.approx(0.134298)
+    assert parsed_structured["input_tokens"] == 33448 and parsed_structured["output_tokens"] == 51
+
+    stream_out = (
+        '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}\n'
+        + (fix / "claude" / "json_output.json").read_text()
+    )
+    assert claude.parse_cost(stream_out) == parsed_json
+    assert claude.parse_cost("not json") is None
+    assert agy.parse_cost((fix / "agy" / "json_output.json").read_text()) is None
+    assert copilot.parse_cost((fix / "copilot" / "jsonl_output.jsonl").read_text()) is None
+
+
+def test_claude_error_max_budget_usd_is_not_rate_limited():
+    payload = json.dumps({
+        "type": "result",
+        "is_error": True,
+        "subtype": "error_max_budget_usd",
+        "total_cost_usd": 1.02,
+        "result": "Exceeded USD budget limit ($1.00)",
+    })
+    summary, error, limited = claude.parse_output(1, payload)
+    assert limited is False and "budget" in error.lower() and summary == "Exceeded USD budget limit ($1.00)"
+    assert claude.parse_cost(payload)["cost_usd"] == 1.02
+
+    review, r_err, r_limited = claude.parse_review(1, payload)
+    assert review is None and r_limited is False and "budget" in r_err.lower()

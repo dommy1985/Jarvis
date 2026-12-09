@@ -124,6 +124,7 @@ briefing.weekly_as_is: '{count} così'
 briefing.weekly_changed: '{count} con modifiche'
 briefing.weekly_discarded: '{count} scartate'
 briefing.weekly_failed: '{count} falliti'
+briefing.yesterday_spend: 'Spesa di ieri: {amount}.'
 briefing.too_long: … briefing troppo lungo, voci successive omesse.
 briefing.all_skipped: tutte le voci saltate
 briefing.item_skipped: '{position} saltata'
@@ -382,6 +383,7 @@ prov.reviewer_timeout: revisore oltre il tempo massimo
 prov.agent_unreadable: 'output non leggibile (exit {code}): {tail}'
 prov.reviewer_unreadable: 'output del revisore non leggibile (exit {code}): {tail}'
 prov.no_review: il revisore non ha restituito la review strutturata
+prov.budget_exceeded: 'budget superato: {detail}'
 prov.agy_denied: '
 
 
@@ -551,6 +553,13 @@ config.err.classifier_cap: 'classifier.max_calls_per_tick deve essere un intero 
 config.err.classifier_mode: 'classifier.pr_feedback.mode deve essere off, shadow o filter, non «{mode}»'
 config.err.classifier_threshold: 'classifier.pr_feedback.{field} deve essere un numero tra 0 e 1'
 config.err.project_classifier: 'projects.{name}: classifier deve essere true o false'
+config.err.budget_section: budget deve essere un oggetto
+config.err.budget_daily_cap: budget.daily_cap_usd deve essere un numero maggiore di 0
+config.err.budget_cheaper_executor: 'budget.cheaper_executor «{executor}» deve essere un esecutore eseguibile non umano'
+config.err.budget_cheaper_required: budget.cheaper_executor è obbligatorio quando budget.daily_cap_usd è impostato
+config.err.budget_max_section: budget.max_budget_usd deve essere un oggetto
+config.err.budget_kind: 'budget.max_budget_usd.{kind}: tipo di run sconosciuto (ammessi: {available})'
+config.err.budget_amount: budget.max_budget_usd.{kind} deve essere un numero maggiore di 0
 ingest.err.tasks_list: tasks deve essere una lista
 ingest.err.missing_fields: 'tasks[{index}]: campi mancanti {missing}'
 ingest.err.unknown_source: 'tasks[{index}]: source sconosciuta {source}'
@@ -565,3 +574,4 @@ runs.preflight_default_error: sonda di preflight fallita
 preflight.notice_head: '⚠️ <b>Esecutore non disponibile</b> (preflight su {runner}):'
 preflight.notice_line: '• <code>{executor}</code>: {error}'
 preflight.notice_foot: 'I run useranno il fallback finché non supera di nuovo il preflight.'
+runs.err.bad_cost: '{field} non valido: atteso un numero non negativo'

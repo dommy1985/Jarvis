@@ -124,6 +124,7 @@ briefing.weekly_as_is: '{count} as is'
 briefing.weekly_changed: '{count} with changes'
 briefing.weekly_discarded: '{count} discarded'
 briefing.weekly_failed: '{count} failed'
+briefing.yesterday_spend: "Yesterday's spend: {amount}."
 briefing.too_long: … briefing too long, later items omitted.
 briefing.all_skipped: all items skipped
 briefing.item_skipped: '{position} skipped'
@@ -382,6 +383,7 @@ prov.reviewer_timeout: reviewer exceeded the maximum time
 prov.agent_unreadable: 'unreadable output (exit {code}): {tail}'
 prov.reviewer_unreadable: 'unreadable reviewer output (exit {code}): {tail}'
 prov.no_review: the reviewer did not return the structured review
+prov.budget_exceeded: 'budget cap exceeded: {detail}'
 prov.agy_denied: '
 
 
@@ -551,6 +553,13 @@ config.err.classifier_cap: 'classifier.max_calls_per_tick must be a positive int
 config.err.classifier_mode: 'classifier.pr_feedback.mode must be off, shadow or filter, not «{mode}»'
 config.err.classifier_threshold: 'classifier.pr_feedback.{field} must be a number between 0 and 1'
 config.err.project_classifier: 'projects.{name}: classifier must be true or false'
+config.err.budget_section: budget must be a mapping
+config.err.budget_daily_cap: budget.daily_cap_usd must be a number greater than 0
+config.err.budget_cheaper_executor: 'budget.cheaper_executor «{executor}» must be an executable non-human executor'
+config.err.budget_cheaper_required: budget.cheaper_executor is required when budget.daily_cap_usd is set
+config.err.budget_max_section: budget.max_budget_usd must be a mapping
+config.err.budget_kind: 'budget.max_budget_usd.{kind}: unknown run kind (allowed: {available})'
+config.err.budget_amount: budget.max_budget_usd.{kind} must be a number greater than 0
 ingest.err.tasks_list: tasks must be a list
 ingest.err.missing_fields: 'tasks[{index}]: missing fields {missing}'
 ingest.err.unknown_source: 'tasks[{index}]: unknown source {source}'
@@ -565,3 +574,4 @@ runs.preflight_default_error: preflight probe failed
 preflight.notice_head: '⚠️ <b>Executor unavailable</b> (preflight on {runner}):'
 preflight.notice_line: '• <code>{executor}</code>: {error}'
 preflight.notice_foot: 'Runs will use the fallback until it passes preflight again.'
+runs.err.bad_cost: 'invalid {field}: expected a non-negative number'

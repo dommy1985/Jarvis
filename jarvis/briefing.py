@@ -399,7 +399,7 @@ def _weekly_line(stats: list[dict] | None) -> str | None:
     return t("briefing.weekly", items=" · ".join(parts))
 
 
-def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = None) -> str:
+def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = None, *, yesterday_spend: float = 0.0) -> str:
     """Testo HTML del briefing (parse_mode HTML). `notes`: avvisi in HTML, mostrati sotto il titolo."""
     d = Date.fromisoformat(b["date"])
     lines = [
@@ -433,6 +433,9 @@ def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = Non
     lines += ["", t("briefing.total", total=_hours(total), available=_hours(b["available_hours"]))]
     if weekly := _weekly_line(weekly_stats if weekly_stats is not None else b.get("weekly_stats")):
         lines.append(weekly)
+    if (spend := yesterday_spend or b.get("yesterday_spend") or 0) > 0:
+        amount = f"${spend:.2f}" if spend >= 0.01 else f"${spend:.4f}"
+        lines.append(t("briefing.yesterday_spend", amount=amount))
     if b["status"] != "confirmed":
         lines.append(help_text())
     text = "\n".join(lines)

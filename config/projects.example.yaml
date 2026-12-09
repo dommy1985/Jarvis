@@ -75,6 +75,16 @@ plan:
 outcomes:
   check_minutes: 10
 
+# Optional cost and budget caps (used only by providers with `cost` / `max_budget`, e.g. claude; subscription CLIs skip them).
+# budget:
+#   daily_cap_usd: 10.0             # optional daily spend cap (USD, runner runs only); past it, planner steps down
+#   cheaper_executor: claude-haiku  # non-human executable executor to step down to when daily_cap_usd is reached
+#   max_budget_usd:                 # optional per-invocation cap by kind
+#     execute: 5.0                  # agent execution, repair, and fix rounds
+#     plan: 1.0                     # read-only plan runs
+#     review: 1.0                   # cross-review step
+#     realign: 0.5                  # reserved (realign currently invokes no AI CLI)
+
 # Optional external decision classifier (opt-in, requires TYPESAFE_API_KEY in .env AND `classifier: true` per project).
 # Off by default; fails open on network/API errors.
 # classifier:
