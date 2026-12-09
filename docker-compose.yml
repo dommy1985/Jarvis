@@ -20,6 +20,7 @@ services:
       - TELEGRAM_JARVIS_THREAD_ID=${TELEGRAM_JARVIS_THREAD_ID:-}
       - TELEGRAM_JARVIS_OWNER_ID=${TELEGRAM_JARVIS_OWNER_ID:-}
       - JARVIS_RUNNER_TOKEN=${JARVIS_RUNNER_TOKEN:-}
+      - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}
     ports:
       # Local only. Same machine: the runner uses http://127.0.0.1:8090. Another machine: open an SSH tunnel to it.
       - "127.0.0.1:${JARVIS_PORT:-8090}:8080"

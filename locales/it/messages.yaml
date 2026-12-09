@@ -188,6 +188,8 @@ outcomes.bad_pr_url: 'URL di PR non valido: {url}'
 outcomes.comments_one: '{count} commento di review ({authors})'
 outcomes.comments_many: '{count} commenti di review ({authors})'
 outcomes.ci_red: CI rossa ({names})
+outcomes.comments_filtered: '{count} ignorati dal classificatore'
+outcomes.comment_suspicious: '⚠️ Run #{run_id} {ref}: un commento di {author} su <a href="{url}">la PR</a> sembra sospetto (segnale euristico). Controllalo su GitHub prima di riparare.'
 outcomes.submodule_merged: '🔁 PR del submodule mergiata ({pr}): riallineo il submodule nella PR app di {ref} (run #{run_id}).'
 outcomes.pr_merged_ask_close: '🎉 PR mergiata ({pr}) per {ref}! L''issue risulta ancora aperta: vuoi chiuderla? (scrivi <code>chiudi {repo}#{number}</code>)'
 outcomes.propose_repair: |-
@@ -522,6 +524,12 @@ config.err.reserved_executor: '{name} è riservato a "vai N {name}": non può es
 config.err.failover: 'runner.failover_after_minutes deve essere un numero maggiore di 0'
 config.err.target: 'projects.{name}: target ''{target}'' non valido (mac, vps o auto)'
 config.err.override: 'projects.{name}.override.{task_type}: esecutore sconosciuto {executor}'
+config.err.classifier_provider: 'classifier.provider «{provider}» sconosciuto (supportati: {available})'
+config.err.classifier_timeout: 'classifier.timeout_seconds deve essere un numero maggiore di 0'
+config.err.classifier_cap: 'classifier.max_calls_per_tick deve essere un intero maggiore di 0'
+config.err.classifier_mode: 'classifier.pr_feedback.mode deve essere off, shadow o filter, non «{mode}»'
+config.err.classifier_threshold: 'classifier.pr_feedback.{field} deve essere un numero tra 0 e 1'
+config.err.project_classifier: 'projects.{name}: classifier deve essere true o false'
 ingest.err.tasks_list: tasks deve essere una lista
 ingest.err.missing_fields: 'tasks[{index}]: campi mancanti {missing}'
 ingest.err.unknown_source: 'tasks[{index}]: source sconosciuta {source}'

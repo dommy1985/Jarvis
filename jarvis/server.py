@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from jarvis import briefing, checks, commands, config, db, i18n, outcomes, planner, projects, runs
+from jarvis import briefing, checks, classifier as classifier_mod, commands, config, db, i18n, outcomes, planner, projects, runs
 from jarvis.github import GitHub, GitHubError
 from jarvis.i18n import t, words
 from jarvis.ingest import IngestError, ingest
@@ -681,7 +681,7 @@ class LockedConnection:
 class App:
     def __init__(self, cfg: config.Config, db_path: str, token: str, runner=None,
                  telegram: dict | None = None, github: GitHub | None = None, runner_token: str = "",
-                 notifier: Telegram | None = None):
+                 notifier: Telegram | None = None, classifier=None):
         if not token:
             raise ValueError("JARVIS_API_TOKEN mancante")
         self.cfg = cfg
@@ -697,6 +697,7 @@ class App:
         self.github = github if cfg.commands else None  # None: comandi GitHub disabilitati
         self.runner_token = runner_token  # vuoto: rotte /runner/ disabilitate
         self.notifier = notifier  # None: gli eventi del runner restano solo nel DB ("coda")
+        self.classifier = classifier if classifier is not None else classifier_mod.from_config(cfg)
         self.following: dict[int, dict] = {}  # run_id -> {message_id, seen (ultimo id di log), status}: "segui"
 
     def wrong_topic(self, thread_id: int, message_id: int) -> None:
@@ -710,7 +711,7 @@ class App:
         if not self.github:
             return
         with self.lock:
-            messages = outcomes.refresh(self.conn, self.github)
+            messages = outcomes.refresh(self.conn, self.github, classifier=self.classifier, cfg=self.cfg)
         for text in messages:
             if self.notifier:
                 self.notifier.send(text)
