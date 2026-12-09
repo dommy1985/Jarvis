@@ -54,3 +54,5 @@ SQLite (`db/schema.sql` plus numbered migrations): tasks, briefings and items, r
 ## Versioning of the server/runner contract
 
 The runner and the server are deployed separately. New fields are added, not renamed; the runner supplies defaults for fields an older server does not send. When a release needs a migration, deploy the server first (migrations run on connect), then the runner.
+
+- **Permission denials (`permission_denials` / `denied_tools`).** At the end of an execution or repair run, the runner extracts denied tool calls (`permission_denials` in Claude's `stream-json` result, `denied_actions` in `agy`) and sends them in `POST /runner/update` as an optional `permission_denials` list (masked and capped). The server sanitizes, masks, and stores them at the tail of `run_log` (subject to `LOG_PER_RUN` and `LOG_KEEP_DAYS` retention, with no DB migration). On subsequent `go N`, `repair`, or `fallback` claims (`POST /runner/claim`), the server attaches previous denials (since the last approved merged PR for the task, excluding read-only `plan` and `review` runs) as an optional `denied_tools` list so the runner warns the agent not to retry them.

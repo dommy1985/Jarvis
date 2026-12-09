@@ -618,6 +618,13 @@ def rate_limit_event(cli: str, output: str) -> dict:
     return {"cli": cli, "kind": "rate_limited", "reset_at": provider.quota_reset(output) if (provider := providers.get(cli)) else None}
 
 
+def permission_denials(cli: str, output: str, root: str | None = None) -> list[str]:
+    """Chiamate a strumenti/comandi negati dal provider durante il run."""
+    if provider := providers.get(cli):
+        return provider.permission_denials(output, root=root)
+    return []
+
+
 def owner_name(job: dict) -> str:
     return job.get("owner") or DEFAULT_OWNER
 
@@ -643,6 +650,8 @@ def build_prompt(job: dict) -> str:
         extra.append(tr("runner.note_focus", focus=job["focus"]))
     if job.get("user_note"):
         extra.append(tr("runner.user_note", note=job["user_note"]))
+    if denied := [str(d).replace("`", "'").strip() for d in (job.get("denied_tools") or []) if str(d).strip()]:
+        extra.append(tr("runner.note_denied", commands=", ".join(f"`{d}`" for d in denied)))
     extra += project.get("agent_notes") or []
     suffix = i18n.prompt("task-suffix") if provider.uses_task_suffix else ""
     if job.get("mailbox"):  # altri run possono lavorare insieme a questo: come scriversi
@@ -943,10 +952,13 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
     run_id, project, limits = job["run_id"], job["project"], job["limits"]
     submodules = job.get("submodules") or []
     quota: list[dict] = []  # eventi per la tabella quota_events di jarvis
+    new_denials: list[str] = []  # comandi/tool negati in questo run (salvati in run_log su jarvis)
     feed = LogFeed(api, run_id, Path(limits["worktrees"]).expanduser() / f"{project['name']}-{run_id}")
 
     def finish(**fields) -> None:
         """Aggiornamento finale: porta con sé le ultime righe di log (dopo, jarvis non le accetta più)."""
+        if new_denials and "permission_denials" not in fields:
+            fields["permission_denials"] = new_denials
         api.update(run_id, log=feed.take(), **fields)
 
     def stop_requested() -> bool:
@@ -991,6 +1003,9 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
             if code == 130:
                 raise Cancelled()
             save_output(run_id, what, out)
+            for item in permission_denials(cli, out, root=str(wt)):
+                if item not in new_denials:
+                    new_denials.append(item)
             summary, error, rate_limited = parse_agent(cli, code, out)
             if not error or rate_limited or code == 124 or attempt == 2 or not transient(out):
                 break
@@ -1158,8 +1173,10 @@ def execute(job: dict, api: Api, run_agent=sh_stream, gh=sh, usage=None) -> None
             feedback = {"summary": (review or {}).get("summary") if serious else None, "issues": serious or None,
                         tr("runner.fb.failed_tests"): failures or ([tail(test_output, 30)] if tests == "failed" else None),
                         **pr_feedback_prompt(pr)}
+            combined_denials = list(dict.fromkeys([*(job.get("denied_tools") or []), *new_denials]))
+            fix_job = {**job, "denied_tools": combined_denials} if combined_denials else job
             fix_summary, error, _, _, _ = run_executor(
-                build_prompt(job) + i18n.prompt("fix").replace(
+                build_prompt(fix_job) + i18n.prompt("fix").replace(
                     "{review}", json.dumps({k: v for k, v in feedback.items() if v}, ensure_ascii=False, indent=1)),
                 f"fix-{len(fixes) + 1}")
             if error:

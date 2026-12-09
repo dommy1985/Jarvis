@@ -2,12 +2,45 @@
 
 import json
 
+from jarvis.redact import mask
+
 
 def short(value, root: str | None, limit: int = 150) -> str:
     text = str(value or "").strip().replace("\n", " ")
     if root and text.startswith(root):
         text = text[len(root):].lstrip("/")
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+_ARG_KEYS = ("command", "CommandLine", "file_path", "TargetFile", "AbsolutePath", "notebook_path",
+             "path", "url", "pattern", "query", "Query", "Pattern", "SearchPath", "DirectoryPath",
+             "description", "prompt")
+
+
+def format_denied_tool(name: str, args: dict | None = None, root: str | None = None) -> str:
+    """Formatta una chiamata a strumento negata in una riga compatta (es. `Bash: git push`)."""
+    clean_name = short(name, root, 60)
+    args = args if isinstance(args, dict) else {}
+    detail = next((args[k] for k in _ARG_KEYS if args.get(k)), "")
+    if detail:
+        val = short(detail, root, 160)
+        return f"{clean_name}: {val}" if clean_name else val
+    if args:
+        val = short(json.dumps(args, ensure_ascii=False), root, 120)
+        return f"{clean_name}: {val}" if clean_name else val
+    return clean_name or "?"
+
+
+def clean_denials(items: list[str], limit: int = 20) -> list[str]:
+    """Maschera i segreti, rimuove duplicati e limita il numero di elementi."""
+    out: list[str] = []
+    for item in items:
+        masked = mask(item).replace("\r", " ").strip()
+        if masked and masked not in out:
+            out.append(masked)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def tool_line(name: str, args: dict, root: str | None = None) -> str | None:

@@ -1055,3 +1055,93 @@ def test_vps_runner_gets_the_vps_path(server):
     job = runs.claim(app.conn, app.cfg, runner_id="vps")
     assert job["project"]["path"] == "/srv/repos/novainfo"
     assert project["path"] != "/srv/repos/novainfo"  # il Mac continua a ricevere il suo
+
+
+# --- permission denials (#21) ---
+
+def test_permission_denials_stored_in_run_log_and_passed_on_go_n(server):
+    app, _, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1", 2)
+    post(f"{url}/runner/claim", {}, token="rt")
+
+    # Anche con > LOG_PER_RUN righe di log nella stessa update, i denial restano in coda a run_log
+    many_logs = [f"step {i}" for i in range(runs.LOG_PER_RUN + 10)]
+    post(f"{url}/runner/update", {
+        "run_id": 1,
+        "status": "failed",
+        "step": "agent",
+        "error": "nessuna modifica: l'agente si è fermato",
+        "log": many_logs,
+        "permission_denials": [
+            "Bash: git push origin main",
+            "Bash: curl -H 'Authorization: Bearer tok123secret' https://x",  # gitleaks:allow
+            123,  # non-stringa ignorata dal server
+        ],
+    }, token="rt")
+    log_lines = [r["line"] for r in app.conn.execute("SELECT line FROM run_log WHERE run_id = 1 ORDER BY id").fetchall()]
+    assert any("Bash: git push origin main" in line and line.startswith("🚫") for line in log_lines)
+    assert all("tok123secret" not in line for line in log_lines)
+
+    # go N successivo riceve i denial nel job
+    say(url, "vai 1", 3)
+    job2 = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert len(job2["denied_tools"]) == 2
+    assert job2["denied_tools"][0] == "Bash: git push origin main"
+    assert "tok123secret" not in job2["denied_tools"][1]
+
+
+def test_permission_denials_passed_on_fallback_and_repair_and_reset_after_approved_pr(server):
+    app, _, url = server
+    app.cfg.raw["fallbacks"] = {"claude-sonnet": ["antigravity"]}
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1", 2)
+    job1 = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert "denied_tools" not in job1
+
+    # 1. Fallback dopo rate limit con denial
+    post(f"{url}/runner/update", {
+        "run_id": 1, "status": "failed", "step": "agent", "error": "quota", "rate_limited": True,
+        "permission_denials": ["Bash: ./gradlew publish"],
+    }, token="rt")
+    job2 = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert job2["run_id"] == 2 and job2["executor"]["name"] == "antigravity"
+    assert job2["denied_tools"] == ["Bash: ./gradlew publish"]
+
+    # 2. Il fallback apre la PR ma ha colpito un altro denial -> repair lo riceve insieme al precedente
+    post(f"{url}/runner/update", {
+        "run_id": 2, "status": "pr_open", "step": "pr", "branch": "agent/2",
+        "pr_url": "https://github.com/alex-dev/novainfo/pull/50",
+        "permission_denials": ["WebFetch: https://example.com"],
+    }, token="rt")
+    say(url, "ripara 2", 3)
+    job3 = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert job3["kind"] == "repair"
+    assert job3["denied_tools"] == ["Bash: ./gradlew publish", "WebFetch: https://example.com"]
+    post(f"{url}/runner/update", {"run_id": 3, "status": "done", "step": "pr"}, token="rt")
+
+    # 3. PR mergiata (done + approved_as_is) azzera i denial per eventuali run futuri
+    app.conn.execute("UPDATE runs SET status = 'done', pr_outcome = 'approved_as_is' WHERE id = 2")
+    app.conn.execute("UPDATE briefing_items SET status = 'approved' WHERE briefing_id = 1 AND position = 1")
+    say(url, "vai 1", 4)
+    job4 = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert "denied_tools" not in job4
+
+
+def test_plan_runs_never_record_or_receive_permission_denials(server):
+    app, _, url = server
+    post(f"{url}/plan", {})
+    say(url, "ok", 1)
+    say(url, "vai 1 piano", 2)
+    plan_job = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert plan_job["kind"] == "plan" and "denied_tools" not in plan_job
+    post(f"{url}/runner/update", {
+        "run_id": 1, "status": "done", "step": "agent", "plan": "1. Edit app.txt",
+        "permission_denials": ["Edit: app.txt"],
+    }, token="rt")
+    assert app.conn.execute("SELECT COUNT(*) FROM run_log WHERE run_id = 1 AND line LIKE '🚫%'").fetchone()[0] == 0
+    say(url, "approva 1", 3)
+    exec_job = post(f"{url}/runner/claim", {}, token="rt")["run"]
+    assert exec_job["kind"] == "agent" and "denied_tools" not in exec_job

@@ -1325,3 +1325,81 @@ def test_project_command_env_never_carries_runner_credentials(monkeypatch):
     assert not [k for k in vps if k.startswith(("JARVIS_", "GIT_CONFIG"))]
     assert not {"GH_TOKEN", "GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} & vps.keys()
     assert vps["PATH"] == "/bin" and vps["NPM_CONFIG_CACHE"] == "/c"  # il resto dell'ambiente resta
+
+
+def test_permission_denials_extracted_from_recorded_stream_and_passed_to_next_prompt(repo, tmp_path):
+    repo, _ = repo
+    fixture = Path(__file__).parent / "fixtures" / "providers" / "claude" / "stream_denied.jsonl"
+    stream_out = fixture.read_text()
+
+    # 1. Run 1: agente riceve denial dal stream registrato e fallisce senza modifiche -> permission_denials inviati
+    api1 = Api()
+    runner.execute(job(repo, tmp_path), api1,
+                   run_agent=lambda *a, **k: (0, stream_out), gh=fake_gh([]))
+    final1 = api1.updates[-1]
+    assert final1["status"] == "failed"
+    assert final1["permission_denials"] == ["Bash: git push origin main", "WebFetch: https://example.com/spec"]
+
+    # 2. Run 1b: fallback (rate_limited=True) con denial -> permission_denials inviati anche sul percorso quota
+    rate_out = stream_out.replace('"is_error":false', '"is_error":true').replace(
+        '"Blocked by denied commands."', '"Claude usage limit reached"')
+    api_rl = Api()
+    runner.execute({**job(repo, tmp_path), "run_id": 8, "branch": "agent/8"}, api_rl,
+                   run_agent=lambda *a, **k: (0, rate_out), gh=fake_gh([]))
+    final_rl = api_rl.updates[-1]
+    assert (final_rl["status"], final_rl["rate_limited"]) == ("failed", True)
+    assert final_rl["permission_denials"] == ["Bash: git push origin main", "WebFetch: https://example.com/spec"]
+
+    # 3. Run 2: job successivo riceve denied_tools -> build_prompt include la nota localizzata (it + en)
+    next_job = {**job(repo, tmp_path), "run_id": 9, "branch": "agent/9",
+                "denied_tools": final1["permission_denials"]}
+    prompt_it = runner.build_prompt(next_job)
+    assert "rifiutati l'ultima volta" in prompt_it
+    assert "`Bash: git push origin main`" in prompt_it and "`WebFetch: https://example.com/spec`" in prompt_it
+    assert "non riprovarli" in prompt_it
+
+    prompt_en = runner.build_prompt({**next_job, "locale": "en"})
+    assert "refused last time" in prompt_en
+    assert "`Bash: git push origin main`" in prompt_en and "do not retry them" in prompt_en
+
+
+def test_permission_denials_propagate_to_fix_round_and_not_from_plan_or_review(repo, tmp_path):
+    repo, _ = repo
+    j = job(repo, tmp_path, test='test "$(cat app.txt)" = v3')
+    j.update(reviewer={"name": "claude-sonnet", "cli": "claude", "model": "sonnet", "family": "anthropic"})
+    prompts = []
+
+    def agent(cmd, cwd, timeout, env, check=None, on_line=None):
+        if "--tools" in cmd:  # revisore in sola lettura: eventuali denial qui non vengono salvati
+            return 0, json.dumps({
+                "type": "result",
+                "structured_output": {"verdict": "ok", "summary": "Ok", "issues": []},
+                "permission_denials": [{"tool_name": "Edit", "tool_input": {"file_path": "app.txt"}}],
+            })
+        prompts.append(cmd[2])
+        fixing = "<review>" in cmd[2]
+        (Path(cwd) / "app.txt").write_text("v3\n" if fixing else "v2\n")
+        if not fixing:
+            return 0, json.dumps({
+                "type": "result", "result": "Fatto v2.", "is_error": False,
+                "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}}],
+            })
+        return 0, json.dumps({"type": "result", "result": "Fatto v3.", "is_error": False})
+
+    api, calls = Api(), []
+    runner.execute(j, api, run_agent=agent, gh=fake_gh(calls))
+    assert len(prompts) == 2
+    assert "Bash: rm -rf /tmp/x" not in prompts[0]
+    assert "`Bash: rm -rf /tmp/x`" in prompts[1] and "non riprovarli" in prompts[1]
+    assert api.updates[-1]["permission_denials"] == ["Bash: rm -rf /tmp/x"]
+
+    # Piano (sola lettura): non raccoglie né invia permission_denials
+    plan_job = {**job(repo, tmp_path), "kind": "plan", "run_id": 25, "branch": "agent/25",
+                "plan": {"timeout_minutes": 15}}
+    plan_api = Api()
+    runner.execute_plan(plan_job, plan_api, run_agent=lambda *a, **k: (0, json.dumps({
+        "type": "result", "subtype": "success", "result": "Piano", "is_error": False,
+        "permission_denials": [{"tool_name": "Edit", "tool_input": {"file_path": "app.txt"}}],
+    })))
+    assert plan_api.updates[-1]["status"] == "done"
+    assert "permission_denials" not in plan_api.updates[-1]
