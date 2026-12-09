@@ -43,12 +43,14 @@ runner:
   max_parallel: 1           # runs at once on the runner; parallel only across projects (see runner/README.md)
 
 # cli: claude | agy | copilot. family is used to pick a reviewer from another family.
+# For agy, `model` can be a full slug (e.g. gemini-4-carbon-high), `default` (omit --model),
+# or an unambiguous floating alias (e.g. carbon-high -> highest version matching those tokens).
 executors:
-  claude-sonnet: { cli: claude,  model: sonnet,              family: anthropic }
-  claude-haiku:  { cli: claude,  model: haiku,               family: anthropic }
-  claude-opus:   { cli: claude,  model: opus,                family: anthropic }
-  antigravity:   { cli: agy,     model: gemini-3.8-flash-high, family: google }
-  # copilot:     { cli: copilot, model: auto,                family: github }
+  claude-sonnet: { cli: claude,  model: sonnet,       family: anthropic }
+  claude-haiku:  { cli: claude,  model: haiku,        family: anthropic }
+  claude-opus:   { cli: claude,  model: opus,         family: anthropic }
+  antigravity:   { cli: agy,     model: default,      family: google }
+  # copilot:     { cli: copilot, model: auto,         family: github }
   me:            { human: true }   # "I do it myself": nothing is executed
 
 routing:                      # task type -> executor

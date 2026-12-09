@@ -1227,6 +1227,30 @@ def test_preflight_scoped_per_runner_and_ttl_and_replacement(server):
     assert runs.preflight_failed(app.conn, "antigravity", "vps") is None
 
 
+def test_preflight_model_change_sends_masked_escaped_notice(server):
+    _, notifier, url = server
+    before = len(notifier.sent)
+    res = post(f"{url}/runner/preflight", {"runner_id": "mac", "results": [
+        {"executor": "antigravity", "ok": True,
+         "previous_model": "gemini-4-carbon-high", "resolved_model": "gemini-5-carbon-high"},
+        {"executor": "claude-sonnet", "ok": True, "previous_model": 123, "resolved_model": "sonnet"},
+        {"executor": "unknown", "ok": True, "previous_model": "a", "resolved_model": "b"},
+    ]}, token="rt")
+    assert res == {"ok": True, "notified": 0}
+    assert len(notifier.sent) == before + 1
+    msg = notifier.sent[-1]
+    assert "antigravity" in msg and "gemini-4-carbon-high" in msg and "gemini-5-carbon-high" in msg
+    assert "claude-sonnet" not in msg and "unknown" not in msg
+
+    # Voci ok: False non emettono avviso di cambio modello anche se portano previous/resolved
+    res2 = post(f"{url}/runner/preflight", {"runner_id": "mac", "results": [
+        {"executor": "claude-haiku", "ok": False, "error": "x", "previous_model": "a", "resolved_model": "b"},
+    ]}, token="rt")
+    assert res2 == {"ok": True, "notified": 1}
+    assert len(notifier.sent) == before + 2
+    assert "Modello aggiornato" not in notifier.sent[-1] and "Model updated" not in notifier.sent[-1]
+
+
 def test_agent_idle_config_default_and_validation(tmp_path):
     import yaml
     cfg = config.load(CONFIG)

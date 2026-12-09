@@ -165,14 +165,23 @@ class Handler(BaseHTTPRequestHandler):
                 newly_failed = runs.record_preflight(self.app.conn, self.app.cfg, runner_id, payload.get("results"))
         except runs.RunError as e:
             return self._send(400, {"error": str(e)})
-        if newly_failed and self.app.notifier:
+        changed = runs.preflight_model_changes(self.app.cfg, payload.get("results"))
+        if self.app.notifier:
             e = lambda s: html.escape(str(s), quote=False)  # noqa: E731
-            lines = [
-                t("preflight.notice_head", runner=e(runner_id)),
-                *(t("preflight.notice_line", executor=e(name), error=e(err)) for name, err in newly_failed),
-                t("preflight.notice_foot"),
-            ]
-            self.app.notifier.send("\n".join(lines))
+            if newly_failed:
+                lines = [
+                    t("preflight.notice_head", runner=e(runner_id)),
+                    *(t("preflight.notice_line", executor=e(name), error=e(err)) for name, err in newly_failed),
+                    t("preflight.notice_foot"),
+                ]
+                self.app.notifier.send("\n".join(lines))
+            if changed:
+                lines = [
+                    t("preflight.model_changed_head", runner=e(runner_id)),
+                    *(t("preflight.model_changed_line", executor=e(name), prev=e(prev), current=e(curr))
+                      for name, prev, curr in changed),
+                ]
+                self.app.notifier.send("\n".join(lines))
         self._send(200, {"ok": True, "notified": len(newly_failed)})
 
     def _mailbox(self, payload: dict):

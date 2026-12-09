@@ -38,6 +38,25 @@ def _error_line(output: str) -> str | None:
     return next((line[10:].strip() for line in output.splitlines() if line.startswith("AGY_ERROR:")), None)
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]*)(?:\t|\s{2,})\S")
+
+
+def _model_args(model: str | None) -> list[str]:
+    clean = (model or "").strip()
+    return ["--model", clean] if clean and clean.lower() != "default" else []
+
+
+def _version_tuple(slug: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for tok in slug.lower().split("-"):
+        if tok.isdigit():
+            nums.append(int(tok))
+        elif re.fullmatch(r"\d+(?:\.\d+)+", tok):
+            nums.extend(int(p) for p in tok.split("."))
+    return tuple(nums)
+
+
 WAITING_LINE = re.compile(
     r"^(?:"
     r"Waiting(?:\s+for\b.*|\b(?=[.…]))"
@@ -79,22 +98,22 @@ class AgyProvider(Provider):
         # impostazioni globali e si ferma al primo negato. Con skip_permissions (scelta dell'owner,
         # 13/10/2026) li esegue tutti; push, gh e credenziali git restano spenti da agent_env() del runner.
         permissions = ["--dangerously-skip-permissions"] if skip_permissions else ["--mode", "accept-edits"]
-        return ["agy", "-p", prompt, "--model", executor["model"], *permissions,
+        return ["agy", "-p", prompt, *_model_args(executor.get("model")), *permissions,
                 "--output-format", "stream-json", "--print-timeout", f"{timeout_minutes}m"]
 
     def build_plan_cmd(self, executor: dict, prompt: str, *, timeout_minutes: int) -> list[str]:
         # plan mode + sandbox anche con skip_permissions: il piano non deve poter cambiare niente
-        return ["agy", "-p", prompt, "--model", executor["model"], "--mode", "plan", "--sandbox",
+        return ["agy", "-p", prompt, *_model_args(executor.get("model")), "--mode", "plan", "--sandbox",
                 "--output-format", "stream-json", "--print-timeout", f"{timeout_minutes}m"]
 
     def build_review_cmd(self, reviewer: dict, prompt: str, *, schema: dict, timeout_minutes: int) -> list[str]:
-        return ["agy", "-p", prompt, "--model", reviewer["model"], "--sandbox", "--output-format", "json",
+        return ["agy", "-p", prompt, *_model_args(reviewer.get("model")), "--sandbox", "--output-format", "json",
                 "--json-schema", json.dumps(schema), "--print-timeout", f"{timeout_minutes}m"]
 
     def build_structured_cmd(self, model: str, system: str, message: str, schema: dict) -> list[str]:
         # Lo schema lo applica la CLI (--json-schema). agy non ha un flag per il
         # system prompt né per spegnere gli strumenti: il system va nel prompt, plan mode + sandbox li rendono inoffensivi.
-        return ["agy", "-p", f"{system}\n\n{message}", "--model", model, "--mode", "plan", "--sandbox",
+        return ["agy", "-p", f"{system}\n\n{message}", *_model_args(model), "--mode", "plan", "--sandbox",
                 "--output-format", "json", "--json-schema", json.dumps(schema)]
 
     def parse_structured(self, returncode: int, stdout: str, stderr: str) -> dict:
@@ -119,6 +138,9 @@ class AgyProvider(Provider):
         data = last_result(output)
         if error := _error_line(output):
             return "", f"agy: {error[:600]}", bool(QUOTA.search(error))
+        if data and data.get("status") == "ERROR":
+            detail = str(data.get("error") or data.get("response") or "")
+            return "", f"agy: {detail[:600]}", bool(QUOTA.search(detail))
         summary = strip_waiting_lines(str((data or {}).get("response") or ""))
         denied = (data or {}).get("denied_actions")
         if denied:  # non bloccante: le modifiche fatte restano, build e test li fa il runner
@@ -186,12 +208,53 @@ class AgyProvider(Provider):
                  "reset_at": b.get("reset_time")} for g in groups for b in g.get("buckets", [])]
 
     def exhausted(self, model: str, buckets: list[dict]) -> list[dict]:
-        """Bucket a zero per il gruppo del modello (gemini-* per Gemini, 3p-* per Claude/GPT via agy)."""
-        prefix = "gemini-" if model.startswith("gemini") else "3p-"
+        """Bucket a zero per il gruppo del modello (gemini-* per Gemini/default, 3p-* per Claude/GPT via agy)."""
+        # Assunzione fail-open: model: default (o slug vuoto) mappa su gemini-* assumendo che il default agy sia Gemini.
+        prefix = "3p-" if model.startswith(("claude", "gpt")) else "gemini-"
         return [b for b in buckets if b["bucket"].startswith(prefix) and (b["remaining_fraction"] or 0) <= 0]
 
+    def list_models_cmd(self) -> list[str]:
+        return ["agy", "models"]
+
+    def parse_models(self, stdout: str) -> list[str]:
+        seen: set[str] = set()
+        models: list[str] = []
+        for raw_line in _ANSI_RE.sub("", stdout).splitlines():
+            line = raw_line.strip()
+            if m := _MODEL_LINE_RE.match(line):
+                slug = m.group(1)
+                if slug not in seen:
+                    seen.add(slug)
+                    models.append(slug)
+        return models
+
+    def resolve_model(self, configured: str, available: Sequence[str] | None = None) -> tuple[str | None, str | None]:
+        clean = (configured or "").strip()
+        if clean.lower() == "default":
+            return "", None
+        if available is None:
+            return clean, None
+        avail = [m for m in available if m]
+        if clean in avail:
+            return clean, None
+        query_tokens = [tok for tok in clean.lower().split("-") if tok]
+        if not query_tokens:
+            return None, f"invalid model {configured!r}"
+        matches = [slug for slug in avail if all(tok in slug.lower().split("-") for tok in query_tokens)]
+        if not matches:
+            if not avail:
+                return None, f"model {clean!r} unavailable: no models returned by agy models"
+            avail_str = ", ".join(avail[:12]) + (" ..." if len(avail) > 12 else "")
+            return None, f"model {clean!r} not found in agy models (available: {avail_str})"[:280]
+        max_ver = max(_version_tuple(slug) for slug in matches)
+        best = [slug for slug in matches if _version_tuple(slug) == max_ver]
+        if len(best) == 1:
+            return best[0], None
+        cand_str = ", ".join(best[:8]) + (" ..." if len(best) > 8 else "")
+        return None, f"ambiguous model alias {clean!r}: matches {cand_str}"[:280]
+
     def build_probe_cmd(self, model: str, prompt: str = "ping") -> list[str]:
-        return ["agy", "-p", prompt, "--model", model, "--mode", "plan", "--sandbox",
+        return ["agy", "-p", prompt, *_model_args(model), "--mode", "plan", "--sandbox",
                 "--output-format", "json", "--print-timeout", "60s"]
 
     def parse_probe(self, code: int, stdout: str, stderr: str) -> str | None:
@@ -206,7 +269,8 @@ class AgyProvider(Provider):
         if data.get("is_error"):
             return f"agy: {data.get('subtype')}: {str(data.get('result') or '')[-300:]}"
         if data.get("status") and data.get("status") != "SUCCESS":
-            return f"agy: {data.get('status')}: {str(data.get('response') or '')[-300:]}"
+            detail = str(data.get("error") or data.get("response") or "")
+            return f"agy: {data.get('status')}: {detail[:300]}"
         if code != 0:
             return f"agy exit {code}: {tail(stderr or stdout, 5)[-300:]}"
         return None

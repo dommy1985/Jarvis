@@ -574,4 +574,6 @@ runs.preflight_default_error: sonda di preflight fallita
 preflight.notice_head: '⚠️ <b>Esecutore non disponibile</b> (preflight su {runner}):'
 preflight.notice_line: '• <code>{executor}</code>: {error}'
 preflight.notice_foot: 'I run useranno il fallback finché non supera di nuovo il preflight.'
+preflight.model_changed_head: '🔄 <b>Modello aggiornato</b> (preflight su {runner}):'
+preflight.model_changed_line: '• <code>{executor}</code>: <code>{prev}</code> → <code>{current}</code>'
 runs.err.bad_cost: '{field} non valido: atteso un numero non negativo'
