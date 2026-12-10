@@ -75,6 +75,10 @@ skip_all:
 - nessuno
 - niente
 - nessuna
+more_words:
+- avanti
+- altre
+- prossime
 filler:
 - fai
 - fare

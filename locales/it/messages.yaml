@@ -59,6 +59,10 @@ server.planner_failed: |-
   ⚠️ <b>Briefing non generato</b>: il planner è fallito.
   <code>{error}</code>
 server.planner_retry: Riprova con <code>ore 3</code>; se fallisce ancora guarda <code>docker logs jarvis</code>.
+server.more_failed: |-
+  ⚠️ <b>Altre voci non generate</b>: il planner è fallito.
+  <code>{error}</code>
+server.more_retry: 'Riprova scrivendo <code>avanti</code>; se fallisce ancora guarda <code>docker logs jarvis</code>.'
 server.wrong_topic: 'Questo sembra un comando per me: scrivilo nel topic 🧠 Jarvis, qui non lo eseguo.'
 server.follow_stopped: '⏹ Run #{run_id}: non lo seguo più (<code>log {run_id}</code> per vedere le ultime azioni).'
 server.follow_finished: '<i>Run finito: non lo seguo più.</i>'
@@ -82,6 +86,7 @@ help.full: |-
   <code>briefing</code> rimanda il briefing di oggi aggiornato
   <code>ok</code> conferma · <code>2 haiku</code> cambia esecutore · <code>2 io</code> la fai tu
   <code>3 salta</code> · <code>3 mai</code> · <code>salta tutto</code> · <code>ore 4</code> rigenera con 4 ore
+  <code>avanti</code> (o <code>altre</code>) accoda le prossime voci dal backlog senza saltare quelle di oggi
   <code>progetti</code> elenca i progetti su cui operiamo
   <code>briefing su other-app</code> · <code>ore 3 su my-app e other-app</code> rigenera concentrato su quei progetti, una volta tanto (<code>briefing su tutti</code> li rimette tutti)
   <code>PROJ-412 agy</code> o <code>&lt;link&gt; sonnet</code> aggiunge un ticket importato
@@ -108,7 +113,7 @@ help.github: |-
   <i>assegna la 940 di my-app a {owner}</i>
   <i>clona PROJ-412 su GitHub</i>
 briefing.help_line: 'Comandi: {commands}'
-briefing.help_commands: <code>ok</code> · <code>2 haiku</code> · <code>2 io</code> · <code>3 salta</code> · <code>3 mai</code> · <code>ore 4</code> · <code>salta tutto</code> · <code>&lt;link ticket&gt; agy</code> · <code>briefing su other-app</code>
+briefing.help_commands: <code>ok</code> · <code>2 haiku</code> · <code>2 io</code> · <code>3 salta</code> · <code>3 mai</code> · <code>avanti</code> · <code>ore 4</code> · <code>salta tutto</code> · <code>&lt;link ticket&gt; agy</code> · <code>briefing su other-app</code>
 briefing.hours: '{value:g}h'
 briefing.title: '🧠 <b>Briefing {weekday} {date}</b> · {hours} disponibili #jarvis'
 briefing.confirmed_suffix: ' · ✅ confermato'
@@ -147,6 +152,15 @@ briefing.err.hours_out_of_range: 'ore fuori scala: {value}'
 briefing.err.not_understood: non capisco «{part}»
 briefing.err.empty: messaggio vuoto
 briefing.err.hours_alone: '«ore N» va mandato da solo: rigenera il briefing'
+briefing.err.more_alone: '«avanti» va mandato da solo: accoda le prossime voci'
+briefing.more_reserves_one: '➕ <b>Altra 1 voce</b> (riserve del briefing)'
+briefing.more_reserves_many: '➕ <b>Altre {count} voci</b> (riserve del briefing)'
+briefing.more_planner_one: '➕ <b>Altra 1 voce</b> (nuovo giro del planner)'
+briefing.more_planner_many: '➕ <b>Altre {count} voci</b> (nuovo giro del planner)'
+briefing.more_remaining_one: '<i>Altra 1 riserva pronta · scrivi <code>avanti</code> per continuare, <code>ok</code> per confermare.</i>'
+briefing.more_remaining_many: '<i>Altre {count} riserve pronte · scrivi <code>avanti</code> per continuare, <code>ok</code> per confermare.</i>'
+briefing.more_no_reserves: '<i>Scrivi <code>avanti</code> per chiederne altre al planner, <code>ok</code> per confermare.</i>'
+briefing.more_empty: '📭 Nessun altro task aperto ed eligible da proporre oggi{where}.'
 commands.verb.create_issue: Creo un'issue
 commands.verb.add_to_project: Aggiungo alla board
 commands.verb.set_status: Cambio stato

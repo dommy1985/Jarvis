@@ -526,9 +526,48 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"message": self.app.message(self.app.render_briefing(result)),
                                 "is_briefing": True, "date": date})
 
+    def _more_briefing(self, message_id: int, text: str, commands: list):
+        date = self.app.today()
+        with self.app.lock:
+            current = planner.briefing(self.app.conn, date)
+            if current is None or current["status"] in ("failed", "expired"):
+                hint = t("server.hint_planner_failed" if current and current["status"] == "failed"
+                         else "server.hint_generate")
+                return self._send(200, {"message": self.app.message(t("server.no_valid_briefing_hint", hint=hint),
+                                                                    message_id), "is_briefing": False})
+            if not briefing.record_reply(self.app.conn, current["id"], message_id, text, commands):
+                return self._send(200, {"message": None, "is_briefing": False, "duplicate": True})
+            try:
+                self.app.conn.execute("BEGIN")
+                added, remaining = briefing.pop_reserves(self.app.conn, current["id"], date)
+                self.app.conn.execute("COMMIT")
+            except Exception:
+                self.app.conn.execute("ROLLBACK")
+                raise
+            focus = current["focus"]
+        if added:
+            reply = briefing.render_more(added, from_planner=False, remaining_reserves=remaining, focus=focus)
+            return self._send(200, {"message": self.app.message(reply, message_id), "is_briefing": False})
+        try:
+            result = self.app.run_planner_more(date)
+        except planner.BriefingLocked as e:
+            reply = t("server.warn", error=html.escape(str(e), quote=False))
+            return self._send(200, {"message": self.app.message(reply, message_id), "is_briefing": False})
+        except planner.PlannerError as e:
+            return self._send(200, {"message": self.app.message(_more_failed(e), message_id), "is_briefing": False})
+        reply = briefing.render_more(
+            result["added"],
+            from_planner=True,
+            remaining_reserves=result["remaining_reserves"],
+            focus=result["focus"],
+        )
+        return self._send(200, {"message": self.app.message(reply, message_id), "is_briefing": False})
+
     def _briefing_reply(self, message_id: int, text: str, commands: list | None, error: str | None):
         if error is None and commands[0]["cmd"] == "hours":  # funziona anche se il briefing è fallito
             return self._regenerate(message_id, text, commands)
+        if error is None and commands[0]["cmd"] == "more":
+            return self._more_briefing(message_id, text, commands)
         date = self.app.today()
         with self.app.lock:
             current = planner.briefing(self.app.conn, date)
@@ -662,6 +701,12 @@ def _planner_failed(error) -> str:
     text = t("server.planner_failed", error=html.escape(str(error)[:500], quote=False))
     hint = checks.planner_hint(str(error))
     return text + "\n\n" + (hint or t("server.planner_retry"))
+
+
+def _more_failed(error) -> str:
+    text = t("server.more_failed", error=html.escape(str(error)[:500], quote=False))
+    hint = checks.planner_hint(str(error))
+    return text + "\n\n" + (hint or t("server.more_retry"))
 
 
 def _result_text(action: dict, result: dict, error: str | None) -> str:
@@ -864,6 +909,21 @@ class App:
         with self.lock:
             result = planner.briefing(self.conn, date)
         log.info("plan %s: %d voci", date, len(result["items"]))
+        return result
+
+    def run_planner_more(self, date: str, batch: int = briefing.MORE_BATCH) -> dict:
+        if not self.plan_lock.acquire(blocking=False):
+            raise planner.BriefingLocked(t("planner.err.busy"))
+        try:
+            custom_runner = None if self.runner is self._default_runner else self.runner
+            result = planner.plan_more(LockedConnection(self), self.cfg, date, runner=custom_runner, batch=batch)
+        except planner.PlannerError as e:
+            if not isinstance(e, planner.BriefingLocked):
+                log.error("planner more: %s", e)
+            raise
+        finally:
+            self.plan_lock.release()
+        log.info("plan_more %s: +%d voci", date, len(result["added"]))
         return result
 
     def render_briefing(self, result: dict, *, notes: bool = True) -> str:

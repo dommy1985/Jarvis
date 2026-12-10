@@ -6,6 +6,14 @@ Upgrade order when a release touches the server–runner contract: server first,
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-10
+
+### Added
+- **Scroll forward through today's briefing (`avanti` / `next`)** (`jarvis/briefing.py`, `jarvis/planner.py`, `jarvis/server.py`, `locales/`). Write `avanti` (aliases `altre`, `prossime` in `it`; `next`, `more` in `en`) as a standalone Telegram reply to append the next batch of items without skipping or snoozing today's tasks:
+  - Promotes up to 3 unused, still-eligible reserves from `briefing_reserves` first (instant, zero model calls).
+  - Once reserves are exhausted, asks the planner (`planner.plan_more`) for the next batch excluding all `task_id`s already in today's `briefing_items` (respecting `focus`, `available_hours`, `track_record`, and `daily_cap_usd` step-down), spilling any extra items and new reserves back into `briefing_reserves`.
+  - Replies with only the newly appended items (always `proposed`, to be confirmed with `ok`) so long briefings never truncate the new batch. Server-only with zero DB migrations and no runner/n8n contract changes.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

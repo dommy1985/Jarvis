@@ -154,6 +154,8 @@ def test_english_briefing_replies():
             {"cmd": "executor", "position": 2, "executor": "claude-haiku"}, {"cmd": "skip", "position": 3},
             {"cmd": "executor", "position": 4, "executor": "me"}]
         assert briefing.parse("hours 4.5", cfg) == [{"cmd": "hours", "hours": 4.5}]
+        assert briefing.parse("next", cfg) == [{"cmd": "more"}]
+        assert briefing.parse("more", cfg) == [{"cmd": "more"}]
         assert briefing.parse("skip all", cfg) == [{"cmd": "skip_all"}]
         assert briefing.parse("1 sonnet 2 me ok", cfg)[-1] == {"cmd": "confirm"}
         focus = briefing.parse("briefing on novainfo and my-app hours 3", cfg)[0]
@@ -162,8 +164,9 @@ def test_english_briefing_replies():
         assert briefing.parse("briefing on all", cfg)[0]["focus"] == []
         added = briefing.parse("add novainfo#9 with agy", cfg)[0]
         assert added == {"cmd": "add", "source": "github", "ref": "novainfo#9", "executor": "antigravity"}
-        for bad, message in (("ore 4", "I do not understand"), ("2 pippo", "unknown executor"),
-                             ("hours 99", "out of range"), ("hours 2, ok", "must be sent alone")):
+        for bad, message in (("ore 4", "I do not understand"), ("avanti", "I do not understand"),
+                             ("2 pippo", "unknown executor"), ("hours 99", "out of range"),
+                             ("hours 2, ok", "must be sent alone"), ("next, ok", "must be sent alone")):
             with pytest.raises(briefing.ReplyError, match=message):
                 briefing.parse(bad, cfg)
 
@@ -234,7 +237,7 @@ def test_english_end_to_end_replies(english_server):
     app, sent, url = english_server
     assert post(f"{url}/plan", {})["is_briefing"]
     help_text = say(url, "help", 1)
-    assert help_text.startswith("🧠 <b>Jarvis commands</b>") and "<code>go 1</code>" in help_text
+    assert help_text.startswith("🧠 <b>Jarvis commands</b>") and "<code>go 1</code>" in help_text and "<code>next</code>" in help_text
     assert "Executors: <code>sonnet</code>, <code>opus</code>, <code>haiku</code>, <code>agy</code>, <code>me</code>" in help_text
     shown = say(url, "briefing", 2)
     assert "available #jarvis" in shown and "Total 3h of 3h" in shown and "<code>hours 4</code>" in shown
@@ -270,6 +273,38 @@ def test_english_end_to_end_replies(english_server):
     projects = say(url, "projects", 21)
     assert projects.startswith("📂 <b>Projects</b> · ") and "open tasks" in projects and "no source" not in projects
     assert say(url, "hours 0", 22).startswith("⚠️ hours out of range: 0. No changes made.")
+    assert say(url, "next", 23) == "📭 No more open eligible tasks to propose today."
+
+
+def test_english_next_end_to_end(tmp_path):
+    cfg = config.load(CONFIG)
+    cfg = config.Config(copy.deepcopy({**cfg.raw, "owner": {**cfg.raw["owner"], "locale": "en"}}))
+
+    def fake(system, message, schema, model, timeout):
+        ids = sorted(t["task_id"] for t in json.loads(message.split("<tasks>")[1].split("</tasks>")[0]))
+        return {
+            "summary": "Summary.",
+            "items": [{"task_id": ids[0], "type": "feature", "executor": "claude-sonnet", "estimate_hours": 1, "rationale": "r"}],
+            "reserves": [{"task_id": i, "type": "feature", "executor": "claude-haiku", "estimate_hours": 1, "rationale": "res"}
+                         for i in ids[1:]],
+        }
+
+    app = App(cfg, str(tmp_path / "en_next.db"), token="secret", runner=fake, telegram=TG)
+    tasks = [{"source": "github", "external_id": f"alex-dev/novainfo#{n}", "container": "alex-dev/novainfo",
+              "title": f"t{n}", "url": f"https://github.com/alex-dev/novainfo/issues/{n}",
+              "source_status": "OPEN", "labels": [], "created_by": "alex-dev"} for n in range(1, 6)]
+    ingest(app.conn, cfg, {"tasks": tasks}, "2026-10-01T08:00:00+00:00")
+    srv = app.server("127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        post(f"{url}/plan", {})
+        r1 = say(url, "next", 1)
+        assert r1.startswith("➕ <b>3 more items</b> (briefing reserves)") and "1 more reserve ready" in r1
+        r2 = say(url, "more", 2)
+        assert r2.startswith("➕ <b>1 more item</b> (briefing reserves)") and "ask the planner for more" in r2
+    finally:
+        srv.shutdown()
 
 
 def test_english_notifications_and_status(english_server):
