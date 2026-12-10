@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from jarvis import i18n, outcomes, providers, runs
+from jarvis.briefing import MORE_BATCH, count_reserves
 from jarvis.config import Config
 from jarvis.i18n import t
 
@@ -75,7 +76,13 @@ def _redacted(cfg: Config, task: sqlite3.Row) -> bool:
     return task["source"] == "jira" or bool(cfg.projects.get(task["project"], {}).get("redact_description"))
 
 
-def candidates(conn: sqlite3.Connection, cfg: Config, today: str, focus: list[str] | None = None) -> list[dict]:
+def candidates(
+    conn: sqlite3.Connection,
+    cfg: Config,
+    today: str,
+    focus: list[str] | None = None,
+    exclude_ids: set[int] | None = None,
+) -> list[dict]:
     excluded = {s.lower() for s in cfg.planner["exclude_statuses"]}
     only = cfg.focus_projects(focus)  # briefing concentrato: solo i task di questi progetti
     paused = {name for name, p in cfg.projects.items() if p.get("paused")}
@@ -87,6 +94,8 @@ def candidates(conn: sqlite3.Connection, cfg: Config, today: str, focus: list[st
     ).fetchall()
     tasks = []
     for r in rows:
+        if exclude_ids and r["id"] in exclude_ids:
+            continue
         if r["source_status"].lower() in excluded or r["project"] in paused:
             continue
         if only is not None and r["project"] not in only:
@@ -151,6 +160,67 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _budget_choice(conn: sqlite3.Connection, cfg: Config, date: str) -> tuple[bool, str | None, str]:
+    budget_cfg = cfg.budget
+    cap, cheaper = budget_cfg["daily_cap_usd"], budget_cfg["cheaper_executor"]
+    capped = bool(cap is not None and cheaper and runs.daily_spend(conn, date, cfg.tz) >= cap)
+    planner_name = _step_down(cfg, cfg.planner["executor"], cheaper if capped else None)
+    return capped, cheaper, planner_name
+
+
+def _resolve_executor(cfg: Config, task: dict, item: dict, capped: bool, cheaper: str | None) -> tuple[str, str]:
+    executor_name, source = cfg.executor_for(task["project"], item["type"], item["executor"])
+    if capped and source != "project_rule":
+        executor_name = _step_down(cfg, executor_name, cheaper)
+    return executor_name, source
+
+
+def _insert_reserves(
+    conn: sqlite3.Connection,
+    cfg: Config,
+    briefing_id: int,
+    candidates_list: list[dict],
+    by_id: dict[int, dict],
+    seen_item_ids: set[int],
+    seen_reserve_ids: set[int],
+    start_rank: int,
+    capped: bool,
+    cheaper: str | None,
+) -> None:
+    rank = start_rank
+    added = 0
+    for item in candidates_list:
+        if added == MAX_RESERVES:
+            break
+        task = by_id.get(item["task_id"])
+        if task is None or task["task_id"] in seen_item_ids or task["task_id"] in seen_reserve_ids:
+            continue
+        executor_name, source = _resolve_executor(cfg, task, item, capped, cheaper)
+        rank += 1
+        added += 1
+        seen_reserve_ids.add(task["task_id"])
+        conn.execute(
+            """INSERT INTO briefing_reserves (briefing_id, task_id, rank, proposed_type, proposed_executor,
+                   estimate_hours, rationale, decision_source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (briefing_id, task["task_id"], rank, item["type"], executor_name,
+             item["estimate_hours"], item["rationale"], source),
+        )
+
+
+def _fetch_items(conn: sqlite3.Connection, briefing_id: int, min_position: int = 1) -> list[dict]:
+    rows = conn.execute(
+        """SELECT i.position, i.proposed_type, i.proposed_executor, i.final_executor, i.estimate_hours,
+                  i.rationale, i.decision_source, i.status, t.external_id, t.project, t.title, t.url,
+                  (SELECT group_concat(d.position, ', ') FROM briefing_items d, json_each(i.depends_on) j
+                   WHERE d.briefing_id = i.briefing_id AND d.task_id = j.value) AS after
+           FROM briefing_items i JOIN tasks t ON t.id = i.task_id
+           WHERE i.briefing_id = ? AND i.position >= ? ORDER BY i.position""",
+        (briefing_id, min_position),
+    ).fetchall()
+    return [dict(i) for i in rows]
+
+
 def plan(
     conn: sqlite3.Connection,
     cfg: Config,
@@ -170,10 +240,7 @@ def plan(
     if existing and existing["status"] in ("sent", "confirmed") and not force:
         raise BriefingLocked(t("planner.err.locked", date=date, status=existing["status"]))
 
-    budget_cfg = cfg.budget
-    cap, cheaper = budget_cfg["daily_cap_usd"], budget_cfg["cheaper_executor"]
-    capped = bool(cap is not None and cheaper and runs.daily_spend(conn, date, cfg.tz) >= cap)
-    planner_name = _step_down(cfg, cfg.planner["executor"], cheaper if capped else None)
+    capped, cheaper, planner_name = _budget_choice(conn, cfg, date)
     runner = runner or runner_for(cfg, "planner", planner_name)
     tasks = candidates(conn, cfg, date, focus)
     executor = cfg.raw["executors"][planner_name]
@@ -226,15 +293,9 @@ def plan(
         earlier: set[int] = set()  # dipendenze solo verso voci precedenti: niente cicli (A→B e B→A) che aspettano per sempre
         for item in (output or {}).get("items", []):
             task = by_id.get(item["task_id"])
-            if task is None:
-                continue  # id inventato o task non passato al planner
-            if conn.execute(
-                "SELECT 1 FROM briefing_items WHERE briefing_id = ? AND task_id = ?", (briefing_id, task["task_id"])
-            ).fetchone():
-                continue  # duplicato
-            executor_name, source = cfg.executor_for(task["project"], item["type"], item["executor"])
-            if capped and source != "project_rule":
-                executor_name = _step_down(cfg, executor_name, cheaper)
+            if task is None or task["task_id"] in earlier:
+                continue  # id inventato, task non passato al planner o duplicato
+            executor_name, source = _resolve_executor(cfg, task, item, capped, cheaper)
             position += 1
             # Solo dipendenze verso le voci di oggi già elencate: id inventati, il task stesso e i cicli si ignorano.
             depends = sorted({d for d in item.get("depends_on") or [] if isinstance(d, int) and d in earlier})
@@ -246,28 +307,8 @@ def plan(
                 (briefing_id, task["task_id"], position, item["type"], executor_name,
                  item["estimate_hours"], item["rationale"], source, json.dumps(depends) if depends else None),
             )
-        rank = 0
-        for item in (output or {}).get("reserves") or []:
-            task = by_id.get(item["task_id"])
-            if task is None or rank == MAX_RESERVES:
-                continue
-            if conn.execute(
-                """SELECT 1 FROM briefing_items WHERE briefing_id = ? AND task_id = ?
-                   UNION ALL SELECT 1 FROM briefing_reserves WHERE briefing_id = ? AND task_id = ?""",
-                (briefing_id, task["task_id"], briefing_id, task["task_id"]),
-            ).fetchone():
-                continue  # già fra le voci o duplicato
-            executor_name, source = cfg.executor_for(task["project"], item["type"], item["executor"])
-            if capped and source != "project_rule":
-                executor_name = _step_down(cfg, executor_name, cheaper)
-            rank += 1
-            conn.execute(
-                """INSERT INTO briefing_reserves (briefing_id, task_id, rank, proposed_type, proposed_executor,
-                       estimate_hours, rationale, decision_source)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (briefing_id, task["task_id"], rank, item["type"], executor_name,
-                 item["estimate_hours"], item["rationale"], source),
-            )
+        _insert_reserves(conn, cfg, briefing_id, (output or {}).get("reserves") or [], by_id,
+                         earlier, set(), 0, capped, cheaper)
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -277,19 +318,99 @@ def plan(
     return briefing_id
 
 
+def plan_more(
+    conn: sqlite3.Connection,
+    cfg: Config,
+    date: str,
+    runner: ClaudeRunner | None = None,
+    batch: int = MORE_BATCH,
+) -> dict:
+    """Chiede al planner il lotto successivo di task escludendo quelli già nel briefing di oggi.
+
+    Non tocca le voci esistenti né mette in snooze alcun task. Accoda fino a `batch` voci come `proposed`
+    e riversa eventuali voci extra + riserve in `briefing_reserves`.
+    """
+    row = conn.execute("SELECT id, status, available_hours, focus FROM briefings WHERE date = ?", (date,)).fetchone()
+    if row is None or row["status"] in ("failed", "expired"):
+        raise PlannerError(t("server.no_valid_briefing"))
+    briefing_id, hours = row["id"], row["available_hours"]
+    focus = json.loads(row["focus"]) if row["focus"] else None
+    exclude_ids = {r["task_id"] for r in conn.execute(
+        "SELECT task_id FROM briefing_items WHERE briefing_id = ?", (briefing_id,)
+    ).fetchall()}
+    tasks = candidates(conn, cfg, date, focus, exclude_ids=exclude_ids)
+    if not tasks:
+        return {"added": [], "remaining_reserves": count_reserves(conn, briefing_id, date), "focus": focus}
+
+    capped, cheaper, planner_name = _budget_choice(conn, cfg, date)
+    runner = runner or runner_for(cfg, "planner", planner_name)
+    executor = cfg.raw["executors"][planner_name]
+    track_record = outcomes.executor_stats(conn, days=TRACK_RECORD_DAYS, as_of=date, tz=cfg.tz)
+    output = runner(
+        cfg.fill(i18n.prompt("planner")),
+        _message(cfg, hours, tasks, focus, track_record, capped=capped),
+        schema(cfg),
+        executor["model"], cfg.planner["timeout_seconds"],
+    )
+
+    by_id = {task["task_id"]: task for task in tasks}
+    conn.execute("BEGIN")
+    try:
+        current = conn.execute("SELECT id, status FROM briefings WHERE date = ?", (date,)).fetchone()
+        if current is None or current["id"] != briefing_id or current["status"] in ("failed", "expired"):
+            raise BriefingLocked(t("planner.err.locked", date=date, status=current["status"] if current else "missing"))
+        existing_ids = {r["task_id"] for r in conn.execute(
+            "SELECT task_id FROM briefing_items WHERE briefing_id = ?", (briefing_id,)
+        ).fetchall()}
+        start_pos = conn.execute(
+            "SELECT COALESCE(MAX(position), 0) + 1 FROM briefing_items WHERE briefing_id = ?", (briefing_id,)
+        ).fetchone()[0]
+        position = start_pos - 1
+        earlier: set[int] = set()
+        inserted_count = 0
+        overflow: list[dict] = []
+        for item in (output or {}).get("items", []):
+            task = by_id.get(item["task_id"])
+            if task is None or task["task_id"] in existing_ids:
+                continue
+            if inserted_count >= batch:
+                overflow.append(item)
+                continue
+            executor_name, source = _resolve_executor(cfg, task, item, capped, cheaper)
+            position += 1
+            depends = sorted({d for d in item.get("depends_on") or [] if isinstance(d, int) and d in earlier})
+            earlier.add(task["task_id"])
+            existing_ids.add(task["task_id"])
+            inserted_count += 1
+            conn.execute(
+                """INSERT INTO briefing_items (briefing_id, task_id, position, proposed_type, proposed_executor,
+                       estimate_hours, rationale, decision_source, depends_on)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (briefing_id, task["task_id"], position, item["type"], executor_name,
+                 item["estimate_hours"], item["rationale"], source, json.dumps(depends) if depends else None),
+            )
+        conn.execute("DELETE FROM briefing_reserves WHERE briefing_id = ? AND used = 0", (briefing_id,))
+        used_reserve_ids = {r["task_id"] for r in conn.execute(
+            "SELECT task_id FROM briefing_reserves WHERE briefing_id = ?", (briefing_id,)
+        ).fetchall()}
+        start_rank = conn.execute(
+            "SELECT COALESCE(MAX(rank), 0) FROM briefing_reserves WHERE briefing_id = ?", (briefing_id,)
+        ).fetchone()[0]
+        _insert_reserves(conn, cfg, briefing_id, [*overflow, *((output or {}).get("reserves") or [])],
+                         by_id, existing_ids, used_reserve_ids, start_rank, capped, cheaper)
+        added = _fetch_items(conn, briefing_id, min_position=start_pos) if inserted_count else []
+        remaining = count_reserves(conn, briefing_id, date)
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"added": added, "remaining_reserves": remaining, "focus": focus}
+
+
 def briefing(conn: sqlite3.Connection, date: str) -> dict | None:
     row = conn.execute("SELECT * FROM briefings WHERE date = ?", (date,)).fetchone()
     if row is None:
         return None
-    items = conn.execute(
-        """SELECT i.position, i.proposed_type, i.proposed_executor, i.final_executor, i.estimate_hours,
-                  i.rationale, i.decision_source, i.status, t.external_id, t.project, t.title, t.url,
-                  (SELECT group_concat(d.position, ', ') FROM briefing_items d, json_each(i.depends_on) j
-                   WHERE d.briefing_id = i.briefing_id AND d.task_id = j.value) AS after
-           FROM briefing_items i JOIN tasks t ON t.id = i.task_id
-           WHERE i.briefing_id = ? ORDER BY i.position""",
-        (row["id"],),
-    ).fetchall()
     raw = json.loads(row["raw_output"]) if row["raw_output"] else {}
     return {
         "id": row["id"],
@@ -299,5 +420,5 @@ def briefing(conn: sqlite3.Connection, date: str) -> dict | None:
         "focus": json.loads(row["focus"]) if row["focus"] else None,
         "summary": raw.get("summary"),
         "error": row["error"],
-        "items": [dict(i) for i in items],
+        "items": _fetch_items(conn, row["id"]),
     }

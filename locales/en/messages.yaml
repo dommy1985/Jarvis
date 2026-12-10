@@ -59,6 +59,10 @@ server.planner_failed: |-
   ⚠️ <b>Briefing not generated</b>: the planner failed.
   <code>{error}</code>
 server.planner_retry: Retry with <code>hours 3</code>; if it fails again check <code>docker logs jarvis</code>.
+server.more_failed: |-
+  ⚠️ <b>More items not generated</b>: the planner failed.
+  <code>{error}</code>
+server.more_retry: 'Retry by writing <code>next</code>; if it fails again check <code>docker logs jarvis</code>.'
 server.wrong_topic: 'This looks like a command for me: write it in the 🧠 Jarvis topic, I will not run it here.'
 server.follow_stopped: '⏹ Run #{run_id}: no longer following it (<code>log {run_id}</code> to see the latest actions).'
 server.follow_finished: '<i>Run finished: no longer following it.</i>'
@@ -82,6 +86,7 @@ help.full: |-
   <code>briefing</code> resends today's updated briefing
   <code>ok</code> confirms · <code>2 haiku</code> changes the executor · <code>2 me</code> you do it
   <code>3 skip</code> · <code>3 never</code> · <code>skip all</code> · <code>hours 4</code> regenerates with 4 hours
+  <code>next</code> (or <code>more</code>) appends the next items from the backlog without skipping today's ones
   <code>projects</code> lists the projects we work on
   <code>briefing on other-app</code> · <code>hours 3 on my-app and other-app</code> regenerates focused on those projects, just this once (<code>briefing on all</code> puts them all back)
   <code>PROJ-412 agy</code> or <code>&lt;link&gt; sonnet</code> adds an imported ticket
@@ -108,7 +113,7 @@ help.github: |-
   <i>assign 940 of my-app to {owner}</i>
   <i>clone PROJ-412 to GitHub</i>
 briefing.help_line: 'Commands: {commands}'
-briefing.help_commands: <code>ok</code> · <code>2 haiku</code> · <code>2 me</code> · <code>3 skip</code> · <code>3 never</code> · <code>hours 4</code> · <code>skip all</code> · <code>&lt;ticket link&gt; agy</code> · <code>briefing on other-app</code>
+briefing.help_commands: <code>ok</code> · <code>2 haiku</code> · <code>2 me</code> · <code>3 skip</code> · <code>3 never</code> · <code>next</code> · <code>hours 4</code> · <code>skip all</code> · <code>&lt;ticket link&gt; agy</code> · <code>briefing on other-app</code>
 briefing.hours: '{value:g}h'
 briefing.title: '🧠 <b>Briefing {weekday} {date}</b> · {hours} available #jarvis'
 briefing.confirmed_suffix: ' · ✅ confirmed'
@@ -147,6 +152,15 @@ briefing.err.hours_out_of_range: 'hours out of range: {value}'
 briefing.err.not_understood: I do not understand «{part}»
 briefing.err.empty: empty message
 briefing.err.hours_alone: '«hours N» must be sent alone: it regenerates the briefing'
+briefing.err.more_alone: '«next» must be sent alone: it appends the next items'
+briefing.more_reserves_one: '➕ <b>1 more item</b> (briefing reserves)'
+briefing.more_reserves_many: '➕ <b>{count} more items</b> (briefing reserves)'
+briefing.more_planner_one: '➕ <b>1 more item</b> (next planner batch)'
+briefing.more_planner_many: '➕ <b>{count} more items</b> (next planner batch)'
+briefing.more_remaining_one: '<i>1 more reserve ready · write <code>next</code> for more, <code>ok</code> to confirm.</i>'
+briefing.more_remaining_many: '<i>{count} more reserves ready · write <code>next</code> for more, <code>ok</code> to confirm.</i>'
+briefing.more_no_reserves: '<i>Write <code>next</code> to ask the planner for more, <code>ok</code> to confirm.</i>'
+briefing.more_empty: '📭 No more open eligible tasks to propose today{where}.'
 commands.verb.create_issue: Creating an issue
 commands.verb.add_to_project: Adding to the board
 commands.verb.set_status: Changing status

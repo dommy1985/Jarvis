@@ -70,6 +70,9 @@ skip_all:
 - none
 - nothing
 - nobody
+more_words:
+- next
+- more
 filler:
 - do
 - make

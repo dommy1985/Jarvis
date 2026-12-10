@@ -16,6 +16,7 @@ Risposte riconosciute (più comandi anche sulla stessa riga: "1 sonnet 2 io ok")
   <link> agy      aggiunge al briefing un task importato (link GitHub/Jira, PROJ-412,
                   my-app#936) con quell'esecutore; senza esecutore usa il routing
   salta tutto     toglie tutte le voci proposte (es. "salta tutto, <link> agy, ok")
+  avanti          accoda le prossime voci (prima dalle riserve, poi chiedendo al planner)
 Se una parte non è riconosciuta non viene applicato niente.
 """
 
@@ -32,6 +33,7 @@ from jarvis.i18n import alternation, get_locale, t, words
 
 MAX_TEXT = 4000  # limite Telegram 4096
 MAX_RATIONALE = 220
+MORE_BATCH = 3
 # Le parole dei comandi (conferma, salta, "io", filler, ...) stanno nel vocabolario del locale: locales/<codice>/vocab.yaml.
 REFS = [  # (pattern sul testo minuscolo, funzione -> riferimento normalizzato)
     (re.compile(r"https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\S*"),
@@ -195,6 +197,9 @@ def parse(text: str, cfg: Config) -> list[dict]:
         if part in words("skip_all"):
             commands.append({"cmd": "skip_all"})
             continue
+        if part in words("more_words"):
+            commands.append({"cmd": "more"})
+            continue
         if added := added_task(part, names):
             commands.append(added)
             continue
@@ -222,6 +227,8 @@ def parse(text: str, cfg: Config) -> list[dict]:
         raise ReplyError(t("briefing.err.empty"))
     if any(c["cmd"] == "hours" for c in commands) and len(commands) > 1:
         raise ReplyError(t("briefing.err.hours_alone"))
+    if any(c["cmd"] == "more" for c in commands) and len(commands) > 1:
+        raise ReplyError(t("briefing.err.more_alone"))
     return commands
 
 
@@ -351,6 +358,58 @@ def _skip(conn: sqlite3.Connection, cfg: Config, briefing_id: int, day: str, pos
     return lines
 
 
+_RESERVE_WHERE = """FROM briefing_reserves r JOIN tasks t ON t.id = r.task_id
+                   WHERE r.briefing_id = ? AND r.used = 0 AND t.is_open = 1 AND t.planner_excluded = 0
+                     AND (t.snoozed_until IS NULL OR t.snoozed_until <= ?)
+                     AND r.task_id NOT IN (SELECT task_id FROM briefing_items WHERE briefing_id = ?)"""
+
+
+def count_reserves(conn: sqlite3.Connection, briefing_id: int, day: str) -> int:
+    return conn.execute(f"SELECT COUNT(*) {_RESERVE_WHERE}", (briefing_id, day, briefing_id)).fetchone()[0]
+
+
+def pop_reserves(conn: sqlite3.Connection, briefing_id: int, day: str, limit: int = MORE_BATCH) -> tuple[list[dict], int]:
+    """Promuove fino a `limit` riserve non usate e ancora idonee in briefing_items (da confermare).
+
+    Restituisce (voci_aggiunte, riserve_rimaste). Non gestisce transazioni: il chiamante fa BEGIN/COMMIT.
+    """
+    rows = conn.execute(
+        f"SELECT r.*, t.external_id, t.project, t.title, t.url {_RESERVE_WHERE} ORDER BY r.rank LIMIT ?",
+        (briefing_id, day, briefing_id, limit),
+    ).fetchall()
+    added: list[dict] = []
+    if rows:
+        position = conn.execute(
+            "SELECT COALESCE(MAX(position), 0) FROM briefing_items WHERE briefing_id = ?", (briefing_id,)
+        ).fetchone()[0]
+        for r in rows:
+            position += 1
+            conn.execute(
+                """INSERT INTO briefing_items (briefing_id, task_id, position, proposed_type, proposed_executor,
+                       estimate_hours, rationale, decision_source)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (briefing_id, r["task_id"], position, r["proposed_type"], r["proposed_executor"],
+                 r["estimate_hours"], r["rationale"], r["decision_source"]),
+            )
+            conn.execute("UPDATE briefing_reserves SET used = 1 WHERE id = ?", (r["id"],))
+            added.append({
+                "position": position,
+                "proposed_type": r["proposed_type"],
+                "proposed_executor": r["proposed_executor"],
+                "final_executor": None,
+                "estimate_hours": r["estimate_hours"],
+                "rationale": r["rationale"],
+                "decision_source": r["decision_source"],
+                "status": "proposed",
+                "external_id": r["external_id"],
+                "project": r["project"],
+                "title": r["title"],
+                "url": r["url"],
+                "after": None,
+            })
+    return added, count_reserves(conn, briefing_id, day)
+
+
 def record_reply(conn: sqlite3.Connection, briefing_id: int, message_id: int, text: str, parsed) -> bool:
     """Salva la risposta grezza. False se il messaggio era già stato ricevuto (retry del webhook)."""
     cur = conn.execute(
@@ -399,6 +458,33 @@ def _weekly_line(stats: list[dict] | None) -> str | None:
     return t("briefing.weekly", items=" · ".join(parts))
 
 
+def _render_item(i: dict) -> tuple[list[str], float]:
+    """Rende una singola voce del briefing in righe HTML e restituisce le ore da sommare al totale."""
+    executor = i["final_executor"] or i["proposed_executor"]
+    tag = " ✏️" if i["decision_source"] == "telegram" else (" 📌" if i["decision_source"] == "project_rule" else "")
+    ref = f'<a href="{html.escape(i["url"], quote=True)}">{html.escape(short_ref(i["external_id"]))}</a>'
+    head = f"<b>{i['position']}.</b> {ref} {html.escape(i['title'], quote=False)}"
+    detail = (f"    {t('briefing.human') if executor == 'me' else executor}{tag} · {i['proposed_type'] or '-'}"
+              f" · {_hours(i['estimate_hours'])}"
+              + (t("briefing.after", positions=i["after"]) if i.get("after") else ""))
+    if i["status"] == "skipped":
+        return ["", f"<s>{head}</s>", t("briefing.skipped_detail")], 0.0
+    lines = ["", head, detail]
+    if i["rationale"]:
+        rationale = i["rationale"] if len(i["rationale"]) <= MAX_RATIONALE else i["rationale"][:MAX_RATIONALE] + "…"
+        lines.append(f"    <i>{html.escape(rationale, quote=False)}</i>")
+    return lines, float(i["estimate_hours"] or 0)
+
+
+def _truncate_html(text: str) -> str:
+    if len(text) > MAX_TEXT:  # niente tag aperti: taglia sull'ultima voce intera
+        cut = text.rfind("\n\n<b>", 0, MAX_TEXT - 40)
+        if cut != -1:
+            return text[:cut] + "\n\n" + t("briefing.too_long")
+        return text[: MAX_TEXT - 40]
+    return text
+
+
 def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = None, *, yesterday_spend: float = 0.0) -> str:
     """Testo HTML del briefing (parse_mode HTML). `notes`: avvisi in HTML, mostrati sotto il titolo."""
     d = Date.fromisoformat(b["date"])
@@ -415,21 +501,9 @@ def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = Non
         lines += ["", html.escape(b["summary"], quote=False)]
     total = 0.0
     for i in b["items"]:
-        executor = i["final_executor"] or i["proposed_executor"]
-        tag = " ✏️" if i["decision_source"] == "telegram" else (" 📌" if i["decision_source"] == "project_rule" else "")
-        ref = f'<a href="{html.escape(i["url"], quote=True)}">{html.escape(short_ref(i["external_id"]))}</a>'
-        head = f"<b>{i['position']}.</b> {ref} {html.escape(i['title'], quote=False)}"
-        detail = (f"    {t('briefing.human') if executor == 'me' else executor}{tag} · {i['proposed_type'] or '-'}"
-                  f" · {_hours(i['estimate_hours'])}"
-                  + (t("briefing.after", positions=i["after"]) if i.get("after") else ""))
-        if i["status"] == "skipped":
-            head, detail = f"<s>{head}</s>", t("briefing.skipped_detail")
-        else:
-            total += i["estimate_hours"] or 0
-        lines += ["", head, detail]
-        if i["rationale"] and i["status"] != "skipped":
-            rationale = i["rationale"] if len(i["rationale"]) <= MAX_RATIONALE else i["rationale"][:MAX_RATIONALE] + "…"
-            lines.append(f"    <i>{html.escape(rationale, quote=False)}</i>")
+        item_lines, item_hours = _render_item(i)
+        lines.extend(item_lines)
+        total += item_hours
     lines += ["", t("briefing.total", total=_hours(total), available=_hours(b["available_hours"]))]
     if weekly := _weekly_line(weekly_stats if weekly_stats is not None else b.get("weekly_stats")):
         lines.append(weekly)
@@ -438,10 +512,38 @@ def render(b: dict, notes: list[str] = (), weekly_stats: list[dict] | None = Non
         lines.append(t("briefing.yesterday_spend", amount=amount))
     if b["status"] != "confirmed":
         lines.append(help_text())
-    text = "\n".join(lines)
-    if len(text) > MAX_TEXT:  # niente tag aperti: taglia sull'ultima voce intera
-        text = text[: text.rfind("\n\n<b>", 0, MAX_TEXT - 40)] + "\n\n" + t("briefing.too_long")
-    return text
+    return _truncate_html("\n".join(lines))
+
+
+def render_more(
+    items: list[dict],
+    *,
+    from_planner: bool,
+    remaining_reserves: int,
+    focus: list[str] | None = None,
+) -> str:
+    """Testo HTML delle sole voci appena accodate da `avanti`."""
+    if not items:
+        where = t("planner.no_tasks_in", projects=html.escape(", ".join(focus), quote=False)) if focus else ""
+        return t("briefing.more_empty", where=where)
+    count = len(items)
+    key = ("briefing.more_planner_one" if count == 1 else "briefing.more_planner_many") if from_planner else (
+        "briefing.more_reserves_one" if count == 1 else "briefing.more_reserves_many"
+    )
+    lines = [t(key, count=count)]
+    if focus:
+        lines[0] += " · 🎯 " + html.escape(", ".join(focus), quote=False)
+    for i in items:
+        item_lines, _ = _render_item(i)
+        lines.extend(item_lines)
+    if remaining_reserves == 1:
+        footer = t("briefing.more_remaining_one")
+    elif remaining_reserves > 1:
+        footer = t("briefing.more_remaining_many", count=remaining_reserves)
+    else:
+        footer = t("briefing.more_no_reserves")
+    lines += ["", footer]
+    return _truncate_html("\n".join(lines))
 
 
 def _now() -> str:
