@@ -1644,7 +1644,6 @@ def _pid_alive(pid):
 
 
 def test_sh_stream_idle_watchdog_kills_silent_and_keeps_chatty(tmp_path):
-    import os
     import sys
     import time
     pid_file = tmp_path / "child.pid"
