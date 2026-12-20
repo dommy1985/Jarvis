@@ -1629,6 +1629,20 @@ def test_preflight_model_resolution_alias_upgrade_and_errors(tmp_path, monkeypat
     assert probes == []
 
 
+def _pid_alive(pid):
+    """True se il processo esiste ed e' vivo (uno zombie non raccolto conta come morto)."""
+    import os
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
 def test_sh_stream_idle_watchdog_kills_silent_and_keeps_chatty(tmp_path):
     import os
     import sys
@@ -1645,8 +1659,10 @@ def test_sh_stream_idle_watchdog_kills_silent_and_keeps_chatty(tmp_path):
     elapsed = time.monotonic() - start
     assert code == runner.IDLE_TIMEOUT_CODE and "inizio" in out and elapsed < 5
     child_pid = int(pid_file.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and _pid_alive(child_pid):
+        time.sleep(0.05)
+    assert not _pid_alive(child_pid)
 
     # Una corsa chiacchierona su stdout o stderr oltre idle_timeout non viene interrotta
     code_out, out_out = runner.sh_stream(
